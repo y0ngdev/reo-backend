@@ -1,0 +1,70 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-blnk}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-blnk-local}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  ledger-server:
+    image: ${BLNK_IMAGE:-ghcr.io/blnkfinance/blnk:0.15.9}
+    container_name: ledger
+    restart: on-failure
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - "blnk migrate up && blnk start"
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      BLNK_DATA_SOURCE_DNS: ${BLNK_DATA_SOURCE_DNS:-postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-blnk-local}@postgres:5432/${POSTGRES_DB:-blnk}?sslmode=disable}
+      BLNK_REDIS_DNS: ${BLNK_REDIS_DNS:-redis:6379}
+    env_file:
+      - .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "5001:5001"
+
+  blnk-worker:
+    image: ${BLNK_IMAGE:-ghcr.io/blnkfinance/blnk:0.15.9}
+    container_name: blnk-worker
+    restart: on-failure
+    entrypoint: ["blnk", "workers"]
+    environment:
+      BLNK_DATA_SOURCE_DNS: ${BLNK_DATA_SOURCE_DNS:-postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-blnk-local}@postgres:5432/${POSTGRES_DB:-blnk}?sslmode=disable}
+      BLNK_REDIS_DNS: ${BLNK_REDIS_DNS:-redis:6379}
+    env_file:
+      - .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "5004:5004"
+
+volumes:
+  postgres-data:
+  redis-data:
