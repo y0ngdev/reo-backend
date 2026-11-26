@@ -3,9 +3,9 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-blnk}
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-blnk-local}
+      POSTGRES_DB: ${BLNK_POSTGRES_DB:-blnk}
+      POSTGRES_USER: ${BLNK_POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${BLNK_POSTGRES_PASSWORD:-blnk-local}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
