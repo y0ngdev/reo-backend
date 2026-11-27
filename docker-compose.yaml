@@ -6,6 +6,7 @@ services:
       POSTGRES_DB: ${BLNK_POSTGRES_DB:-blnk}
       POSTGRES_USER: ${BLNK_POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${BLNK_POSTGRES_PASSWORD:-blnk-local}
+      POSTGRES_HOST: ${BLNK_POSTGRES_HOST:-5432}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -35,8 +36,8 @@ services:
       - "blnk migrate up && blnk start"
     environment:
       TZ: ${TZ:-Etc/UTC}
-      BLNK_DATA_SOURCE_DNS: ${BLNK_DATA_SOURCE_DNS:-postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-blnk-local}@postgres:5432/${POSTGRES_DB:-blnk}?sslmode=disable}
       BLNK_REDIS_DNS: ${BLNK_REDIS_DNS:-redis:6379}
+      BLNK_DATA_SOURCE_DNS: "postgres://${BLNK_POSTGRES_USER}:${BLNK_POSTGRES_PASSWORD}@${BLNK_POSTGRES_HOST}:5432/${BLNK_POSTGRES_DB:-blnk}?sslmode=require"
     env_file:
       - .env
     depends_on:
@@ -53,7 +54,7 @@ services:
     restart: on-failure
     entrypoint: ["blnk", "workers"]
     environment:
-      BLNK_DATA_SOURCE_DNS: ${BLNK_DATA_SOURCE_DNS:-postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-blnk-local}@postgres:5432/${POSTGRES_DB:-blnk}?sslmode=disable}
+      BLNK_DATA_SOURCE_DNS: "postgres://${BLNK_POSTGRES_USER}:${BLNK_POSTGRES_PASSWORD}@${BLNK_POSTGRES_HOST}:5432/${BLNK_POSTGRES_DB:-blnk}?sslmode=require"
       BLNK_REDIS_DNS: ${BLNK_REDIS_DNS:-redis:6379}
     env_file:
       - .env
