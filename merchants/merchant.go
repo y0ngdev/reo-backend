@@ -3,18 +3,20 @@ package merchants
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/hex"
 	"strings"
 	"time"
 
+	"encore.app/merchants/sqlc"
 	"encore.dev/beta/errs"
 	"encore.dev/storage/sqldb"
 )
 
-var db = sqldb.NewDatabase("merchants", sqldb.DatabaseConfig{
+var merchantDB = sqldb.NewDatabase("merchants", sqldb.DatabaseConfig{
 	Migrations: "./migrations",
 })
+
+var queries = merchantdb.New(merchantDB.Stdlib())
 
 type Merchant struct {
 	ID        string     `json:"id"`
@@ -39,30 +41,21 @@ type CreateMerchantResponse struct {
 
 //encore:api public method=GET path=/merchants
 func GetMerchants(ctx context.Context) (*MerchantResponse, error) {
-	rows, err := db.Query(ctx, `
-		SELECT id::text, name, created_at
-		FROM merchants
-		ORDER BY created_at DESC NULLS LAST, id
-	`)
+	rows, err := queries.ListMerchants(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
 	response := &MerchantResponse{Merchants: make([]Merchant, 0)}
-	for rows.Next() {
-		var merchant Merchant
-		var createdAt sql.NullTime
-		if err := rows.Scan(&merchant.ID, &merchant.Name, &createdAt); err != nil {
-			return nil, err
+	for _, row := range rows {
+		merchant := Merchant{
+			ID:   row.ID,
+			Name: row.Name,
 		}
-		if createdAt.Valid {
-			merchant.CreatedAt = &createdAt.Time
+		if row.CreatedAt.Valid {
+			merchant.CreatedAt = &row.CreatedAt.Time
 		}
 		response.Merchants = append(response.Merchants, merchant)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 
 	return response, nil
@@ -84,16 +77,21 @@ func CreateMerchant(ctx context.Context, p *CreateMerchantParams) (*CreateMercha
 	}
 	apiKey := hex.EncodeToString(keyBytes)
 
-	var response CreateMerchantResponse
-	err := db.QueryRow(ctx, `
-		INSERT INTO merchants (name, api_key)
-		VALUES ($1, $2)
-		RETURNING id::text, name, created_at
-	`, name, apiKey).Scan(&response.ID, &response.Name, &response.CreatedAt)
+	created, err := queries.CreateMerchant(ctx, merchantdb.CreateMerchantParams{
+		Name:   name,
+		ApiKey: apiKey,
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	response.APIKey = apiKey
-	return &response, nil
+	response := &CreateMerchantResponse{
+		ID:     created.ID,
+		Name:   created.Name,
+		APIKey: apiKey,
+	}
+	if createdAt := created.CreatedAt; createdAt.Valid {
+		response.CreatedAt = createdAt.Time
+	}
+	return response, nil
 }
