@@ -1,10 +1,11 @@
-package payment
+package payments
 
 import (
 	"context"
 	"sync"
 	"time"
 
+	"encore.app/db"
 	"encore.app/utils"
 	"encore.dev/beta/errs"
 	"encore.dev/storage/sqldb"
@@ -38,6 +39,7 @@ var (
 var pidb = sqldb.NewDatabase("todo", sqldb.DatabaseConfig{
 	Migrations: "./migrations",
 })
+var queries = db.New(pidb.Stdlib())
 
 //encore:api public method=POST path=/payment_intents
 func Create(ctx context.Context, p *CreateParam) (*Intent, error) {
