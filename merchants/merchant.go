@@ -1,18 +1,15 @@
-// Package merchants holds merchant accounts and authenticates their API keys.
+// Package merchants holds merchant accounts and authenticates requests, both
+// from API clients and from the dashboard.
 package merchants
 
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"database/sql"
-	"errors"
 	"strings"
 	"time"
 
 	"encore.app/merchants/db"
 	"encore.app/utils"
-	"encore.dev/beta/auth"
 	"encore.dev/beta/errs"
 	"encore.dev/storage/sqldb"
 )
@@ -46,11 +43,11 @@ func Create(ctx context.Context, p *CreateParam) (*CreateResponse, error) {
 		return nil, &errs.Error{Code: errs.InvalidArgument, Message: "name is required"}
 	}
 
-	apiKey := apiKeyPrefix + rand.Text()
+	apiKey := newAPIKey()
 	row, err := queries.CreateMerchant(ctx, db.CreateMerchantParams{
 		ID:         utils.NewID("merch_"),
 		Name:       name,
-		ApiKeyHash: hashKey(apiKey),
+		ApiKeyHash: hashSecret(apiKey),
 	})
 	if err != nil {
 		return nil, err
@@ -59,29 +56,6 @@ func Create(ctx context.Context, p *CreateParam) (*CreateResponse, error) {
 	return &CreateResponse{ID: row.ID, Name: row.Name, CreatedAt: row.CreatedAt, APIKey: apiKey}, nil
 }
 
-// Authenticate resolves the API key in "Authorization: Bearer <key>" to the
-// merchant ID, which endpoints read with auth.UserID.
-//
-//encore:authhandler
-func Authenticate(ctx context.Context, apiKey string) (auth.UID, error) {
-	invalid := &errs.Error{Code: errs.Unauthenticated, Message: "invalid API key"}
-	// Keys issued before the sk_ prefix are still valid, so it is not required.
-	if apiKey == "" {
-		return "", invalid
-	}
-
-	id, err := queries.GetMerchantIDByKeyHash(ctx, hashKey(apiKey))
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", invalid
-	}
-	if err != nil {
-		return "", err
-	}
-	return auth.UID(id), nil
-}
-
-// hashKey needs no salt or slow hash because keys are long and random.
-func hashKey(apiKey string) []byte {
-	sum := sha256.Sum256([]byte(apiKey))
-	return sum[:]
+func newAPIKey() string {
+	return apiKeyPrefix + rand.Text()
 }

@@ -16,3 +16,19 @@ type Merchant struct {
 	CreatedAt  time.Time
 	ApiKeyHash []byte
 }
+
+type Session struct {
+	TokenHash []byte
+	UserID    string
+	ExpiresAt time.Time
+	CreatedAt time.Time
+}
+
+type User struct {
+	ID           string
+	MerchantID   string
+	Email        string
+	PasswordSalt []byte
+	PasswordHash []byte
+	CreatedAt    time.Time
+}

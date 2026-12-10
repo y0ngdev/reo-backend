@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"encore.app/authz"
 	"encore.app/utils"
 	"encore.dev/beta/auth"
 	"encore.dev/beta/errs"
@@ -11,7 +12,7 @@ import (
 
 // as returns a context authenticated as the merchant, as an API key would.
 func as(ctx context.Context, merchant string) context.Context {
-	return auth.WithContext(ctx, auth.UID(merchant), nil)
+	return auth.WithContext(ctx, auth.UID(merchant), &authz.Data{Method: authz.APIKey})
 }
 
 func TestIntentLifecycle(t *testing.T) {

@@ -35,6 +35,84 @@ func (q *Queries) CreateMerchant(ctx context.Context, arg CreateMerchantParams) 
 	return i, err
 }
 
+const createSession = `-- name: CreateSession :exec
+INSERT INTO sessions (token_hash, user_id, expires_at)
+VALUES ($1, $2, $3)
+`
+
+type CreateSessionParams struct {
+	TokenHash []byte
+	UserID    string
+	ExpiresAt time.Time
+}
+
+func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) error {
+	_, err := q.db.ExecContext(ctx, createSession, arg.TokenHash, arg.UserID, arg.ExpiresAt)
+	return err
+}
+
+const createUser = `-- name: CreateUser :one
+INSERT INTO users (id, merchant_id, email, password_salt, password_hash)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (email) DO NOTHING
+RETURNING id
+`
+
+type CreateUserParams struct {
+	ID           string
+	MerchantID   string
+	Email        string
+	PasswordSalt []byte
+	PasswordHash []byte
+}
+
+func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, createUser,
+		arg.ID,
+		arg.MerchantID,
+		arg.Email,
+		arg.PasswordSalt,
+		arg.PasswordHash,
+	)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const deleteExpiredSessions = `-- name: DeleteExpiredSessions :exec
+DELETE FROM sessions WHERE user_id = $1 AND expires_at <= now()
+`
+
+func (q *Queries) DeleteExpiredSessions(ctx context.Context, userID string) error {
+	_, err := q.db.ExecContext(ctx, deleteExpiredSessions, userID)
+	return err
+}
+
+const deleteSession = `-- name: DeleteSession :exec
+DELETE FROM sessions WHERE token_hash = $1
+`
+
+func (q *Queries) DeleteSession(ctx context.Context, tokenHash []byte) error {
+	_, err := q.db.ExecContext(ctx, deleteSession, tokenHash)
+	return err
+}
+
+const getMerchant = `-- name: GetMerchant :one
+SELECT id, name FROM merchants WHERE id = $1
+`
+
+type GetMerchantRow struct {
+	ID   string
+	Name string
+}
+
+func (q *Queries) GetMerchant(ctx context.Context, id string) (GetMerchantRow, error) {
+	row := q.db.QueryRowContext(ctx, getMerchant, id)
+	var i GetMerchantRow
+	err := row.Scan(&i.ID, &i.Name)
+	return i, err
+}
+
 const getMerchantIDByKeyHash = `-- name: GetMerchantIDByKeyHash :one
 SELECT id FROM merchants WHERE api_key_hash = $1
 `
@@ -44,4 +122,72 @@ func (q *Queries) GetMerchantIDByKeyHash(ctx context.Context, apiKeyHash []byte)
 	var id string
 	err := row.Scan(&id)
 	return id, err
+}
+
+const getSession = `-- name: GetSession :one
+SELECT s.user_id, u.merchant_id
+FROM sessions s
+JOIN users u ON u.id = s.user_id
+WHERE s.token_hash = $1 AND s.expires_at > now()
+`
+
+type GetSessionRow struct {
+	UserID     string
+	MerchantID string
+}
+
+func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (GetSessionRow, error) {
+	row := q.db.QueryRowContext(ctx, getSession, tokenHash)
+	var i GetSessionRow
+	err := row.Scan(&i.UserID, &i.MerchantID)
+	return i, err
+}
+
+const getUserByEmail = `-- name: GetUserByEmail :one
+SELECT id, merchant_id, password_salt, password_hash FROM users WHERE email = $1
+`
+
+type GetUserByEmailRow struct {
+	ID           string
+	MerchantID   string
+	PasswordSalt []byte
+	PasswordHash []byte
+}
+
+func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEmailRow, error) {
+	row := q.db.QueryRowContext(ctx, getUserByEmail, email)
+	var i GetUserByEmailRow
+	err := row.Scan(
+		&i.ID,
+		&i.MerchantID,
+		&i.PasswordSalt,
+		&i.PasswordHash,
+	)
+	return i, err
+}
+
+const getUserEmail = `-- name: GetUserEmail :one
+SELECT email FROM users WHERE id = $1
+`
+
+func (q *Queries) GetUserEmail(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getUserEmail, id)
+	var email string
+	err := row.Scan(&email)
+	return email, err
+}
+
+const replaceAPIKey = `-- name: ReplaceAPIKey :exec
+UPDATE merchants SET api_key_hash = $2, api_key = NULL WHERE id = $1
+`
+
+type ReplaceAPIKeyParams struct {
+	ID         string
+	ApiKeyHash []byte
+}
+
+// Also clears any plain-text key left from before keys were hashed.
+func (q *Queries) ReplaceAPIKey(ctx context.Context, arg ReplaceAPIKeyParams) error {
+	_, err := q.db.ExecContext(ctx, replaceAPIKey, arg.ID, arg.ApiKeyHash)
+	return err
 }

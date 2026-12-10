@@ -52,7 +52,7 @@ var pidb = sqldb.NewDatabase("payment_intents", sqldb.DatabaseConfig{
 })
 var queries = db.New(pidb.Stdlib())
 
-//encore:api auth method=POST path=/payment_intents
+//encore:api auth method=POST path=/payment_intents tag:apikey
 func Create(ctx context.Context, p *CreateParam) (*Intent, error) {
 	merchant, err := merchantID()
 	if err != nil {
@@ -81,7 +81,7 @@ func Create(ctx context.Context, p *CreateParam) (*Intent, error) {
 	return toIntent(db.GetPIRow(row)), nil
 }
 
-//encore:api auth method=GET path=/payment_intents/:id
+//encore:api auth method=GET path=/payment_intents/:id tag:apikey tag:session
 func Get(ctx context.Context, id string) (*Intent, error) {
 	merchant, err := merchantID()
 	if err != nil {
@@ -111,7 +111,7 @@ type ListResponse struct {
 
 // List returns a merchant's payment intents, newest first.
 //
-//encore:api auth method=GET path=/payment_intents
+//encore:api auth method=GET path=/payment_intents tag:apikey tag:session
 func List(ctx context.Context, p *ListParam) (*ListResponse, error) {
 	merchant, err := merchantID()
 	if err != nil {
@@ -151,7 +151,7 @@ type UpdateParam struct {
 
 // Update changes an intent that is still waiting for a payment method.
 //
-//encore:api auth method=PATCH path=/payment_intents/:id
+//encore:api auth method=PATCH path=/payment_intents/:id tag:apikey
 func Update(ctx context.Context, id string, p *UpdateParam) (*Intent, error) {
 	merchant, err := merchantID()
 	if err != nil {
@@ -205,7 +205,7 @@ func Update(ctx context.Context, id string, p *UpdateParam) (*Intent, error) {
 
 // Cancel is the delete operation: the record is kept for payment history.
 //
-//encore:api auth method=POST path=/payment_intents/:id/cancel
+//encore:api auth method=POST path=/payment_intents/:id/cancel tag:apikey
 func Cancel(ctx context.Context, id string) (*Intent, error) {
 	merchant, err := merchantID()
 	if err != nil {
