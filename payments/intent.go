@@ -12,6 +12,7 @@ import (
 	"encore.app/currency"
 	"encore.app/payments/db"
 	"encore.app/utils"
+	"encore.dev/beta/auth"
 	"encore.dev/beta/errs"
 	"encore.dev/storage/sqldb"
 )
@@ -41,7 +42,6 @@ type Intent struct {
 }
 
 type CreateParam struct {
-	MerchantID     string `json:"merchant_id"`
 	Amount         int64  `json:"amount"`
 	Currency       string `json:"currency"`
 	IdempotencyKey string `header:"X-Idempotency-Key"`
@@ -52,10 +52,14 @@ var pidb = sqldb.NewDatabase("payment_intents", sqldb.DatabaseConfig{
 })
 var queries = db.New(pidb.Stdlib())
 
-//encore:api public method=POST path=/payment_intents
+//encore:api auth method=POST path=/payment_intents
 func Create(ctx context.Context, p *CreateParam) (*Intent, error) {
-	if p.MerchantID == "" || p.Amount <= 0 || p.Currency == "" {
-		return nil, invalidArgument("merchant_id, amount, and currency are required")
+	merchant, err := merchantID()
+	if err != nil {
+		return nil, err
+	}
+	if p.Amount <= 0 || p.Currency == "" {
+		return nil, invalidArgument("amount and currency are required")
 	}
 	code, err := validateCharge(ctx, p.Amount, p.Currency)
 	if err != nil {
@@ -64,7 +68,7 @@ func Create(ctx context.Context, p *CreateParam) (*Intent, error) {
 
 	row, err := queries.CreatePI(ctx, db.CreatePIParams{
 		ID:         utils.NewID("pi_"),
-		MerchantID: p.MerchantID,
+		MerchantID: merchant,
 		Amount:     p.Amount,
 		Currency:   code,
 		Status:     string(RequiresPaymentMethod),
@@ -77,17 +81,14 @@ func Create(ctx context.Context, p *CreateParam) (*Intent, error) {
 	return toIntent(db.GetPIRow(row)), nil
 }
 
-type MerchantParam struct {
-	MerchantID string `json:"merchant_id" query:"merchant_id"`
-}
-
-//encore:api public method=GET path=/payment_intents/:id
-func Get(ctx context.Context, id string, p *MerchantParam) (*Intent, error) {
-	if p.MerchantID == "" {
-		return nil, invalidArgument("merchant_id is required")
+//encore:api auth method=GET path=/payment_intents/:id
+func Get(ctx context.Context, id string) (*Intent, error) {
+	merchant, err := merchantID()
+	if err != nil {
+		return nil, err
 	}
 
-	row, err := queries.GetPI(ctx, db.GetPIParams{ID: id, MerchantID: p.MerchantID})
+	row, err := queries.GetPI(ctx, db.GetPIParams{ID: id, MerchantID: merchant})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, &errs.Error{Code: errs.NotFound, Message: "payment intent not found"}
 	}
@@ -99,7 +100,6 @@ func Get(ctx context.Context, id string, p *MerchantParam) (*Intent, error) {
 }
 
 type ListParam struct {
-	MerchantID    string `query:"merchant_id"`
 	Limit         int    `query:"limit"`
 	StartingAfter string `query:"starting_after"`
 }
@@ -111,10 +111,11 @@ type ListResponse struct {
 
 // List returns a merchant's payment intents, newest first.
 //
-//encore:api public method=GET path=/payment_intents
+//encore:api auth method=GET path=/payment_intents
 func List(ctx context.Context, p *ListParam) (*ListResponse, error) {
-	if p.MerchantID == "" {
-		return nil, invalidArgument("merchant_id is required")
+	merchant, err := merchantID()
+	if err != nil {
+		return nil, err
 	}
 	if p.Limit < 0 || p.Limit > maxListLimit {
 		return nil, invalidArgument("limit must be between 1 and 100")
@@ -123,7 +124,7 @@ func List(ctx context.Context, p *ListParam) (*ListResponse, error) {
 
 	// Fetch one extra row to learn whether another page exists.
 	rows, err := queries.ListPIs(ctx, db.ListPIsParams{
-		MerchantID:    p.MerchantID,
+		MerchantID:    merchant,
 		StartingAfter: p.StartingAfter,
 		PageSize:      int32(limit + 1),
 	})
@@ -143,7 +144,6 @@ func List(ctx context.Context, p *ListParam) (*ListResponse, error) {
 
 // UpdateParam changes only the fields that are set.
 type UpdateParam struct {
-	MerchantID     string  `json:"merchant_id"`
 	Amount         *int64  `json:"amount,omitempty"`
 	Currency       *string `json:"currency,omitempty"`
 	IdempotencyKey string  `header:"X-Idempotency-Key"`
@@ -151,10 +151,11 @@ type UpdateParam struct {
 
 // Update changes an intent that is still waiting for a payment method.
 //
-//encore:api public method=PATCH path=/payment_intents/:id
+//encore:api auth method=PATCH path=/payment_intents/:id
 func Update(ctx context.Context, id string, p *UpdateParam) (*Intent, error) {
-	if p.MerchantID == "" {
-		return nil, invalidArgument("merchant_id is required")
+	merchant, err := merchantID()
+	if err != nil {
+		return nil, err
 	}
 	if p.Amount == nil && p.Currency == nil {
 		return nil, invalidArgument("amount or currency is required")
@@ -165,7 +166,7 @@ func Update(ctx context.Context, id string, p *UpdateParam) (*Intent, error) {
 	}
 
 	// The minimum depends on both fields, so validate the result of the change.
-	current, err := Get(ctx, id, &MerchantParam{MerchantID: p.MerchantID})
+	current, err := Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +176,7 @@ func Update(ctx context.Context, id string, p *UpdateParam) (*Intent, error) {
 
 	arg := db.UpdatePIParams{
 		ID:               id,
-		MerchantID:       p.MerchantID,
+		MerchantID:       merchant,
 		Amount:           current.Amount,
 		ExpectedAmount:   current.Amount,
 		ExpectedCurrency: current.Currency,
@@ -204,15 +205,16 @@ func Update(ctx context.Context, id string, p *UpdateParam) (*Intent, error) {
 
 // Cancel is the delete operation: the record is kept for payment history.
 //
-//encore:api public method=POST path=/payment_intents/:id/cancel
-func Cancel(ctx context.Context, id string, p *MerchantParam) (*Intent, error) {
-	if p.MerchantID == "" {
-		return nil, invalidArgument("merchant_id is required")
+//encore:api auth method=POST path=/payment_intents/:id/cancel
+func Cancel(ctx context.Context, id string) (*Intent, error) {
+	merchant, err := merchantID()
+	if err != nil {
+		return nil, err
 	}
 
-	row, err := queries.CancelPI(ctx, db.CancelPIParams{ID: id, MerchantID: p.MerchantID})
+	row, err := queries.CancelPI(ctx, db.CancelPIParams{ID: id, MerchantID: merchant})
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, notModifiable(ctx, id, p.MerchantID)
+		return nil, notModifiable(ctx, id)
 	}
 	if err != nil {
 		return nil, err
@@ -223,12 +225,21 @@ func Cancel(ctx context.Context, id string, p *MerchantParam) (*Intent, error) {
 
 // notModifiable explains why a conditional write matched no row: the intent
 // either does not exist for this merchant or is in the wrong status.
-func notModifiable(ctx context.Context, id, merchantID string) error {
-	intent, err := Get(ctx, id, &MerchantParam{MerchantID: merchantID})
+func notModifiable(ctx context.Context, id string) error {
+	intent, err := Get(ctx, id)
 	if err != nil {
 		return err
 	}
 	return wrongStatus(intent.Status)
+}
+
+// merchantID returns the merchant that owns the request's API key.
+func merchantID() (string, error) {
+	uid, ok := auth.UserID()
+	if !ok {
+		return "", &errs.Error{Code: errs.Unauthenticated, Message: "API key required"}
+	}
+	return string(uid), nil
 }
 
 func wrongStatus(status Status) error {

@@ -8,6 +8,12 @@ import (
 	"time"
 )
 
+type ExchangeRate struct {
+	Currency  string
+	Rate      float64
+	FetchedAt time.Time
+}
+
 type PaymentIntent struct {
 	ID         string
 	MerchantID string

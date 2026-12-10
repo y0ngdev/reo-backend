@@ -1,18 +1,23 @@
 package payments
 
 import (
+	"context"
 	"testing"
 
 	"encore.app/utils"
+	"encore.dev/beta/auth"
 	"encore.dev/beta/errs"
 )
 
-func TestIntentLifecycle(t *testing.T) {
-	ctx := t.Context()
-	merchant := utils.NewID("m_")
-	owner := &MerchantParam{MerchantID: merchant}
+// as returns a context authenticated as the merchant, as an API key would.
+func as(ctx context.Context, merchant string) context.Context {
+	return auth.WithContext(ctx, auth.UID(merchant), nil)
+}
 
-	created, err := Create(ctx, &CreateParam{MerchantID: merchant, Amount: 100_000, Currency: "ngn"})
+func TestIntentLifecycle(t *testing.T) {
+	ctx := as(t.Context(), utils.NewID("m_"))
+
+	created, err := Create(ctx, &CreateParam{Amount: 100_000, Currency: "ngn"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -20,12 +25,12 @@ func TestIntentLifecycle(t *testing.T) {
 		t.Fatalf("Create = %+v", created)
 	}
 
-	got, err := Get(ctx, created.ID, owner)
+	got, err := Get(ctx, created.ID)
 	if err != nil || got.Amount != 100_000 {
 		t.Fatalf("Get = %+v, %v", got, err)
 	}
 
-	updated, err := Update(ctx, created.ID, &UpdateParam{MerchantID: merchant, Amount: new(int64(250_000))})
+	updated, err := Update(ctx, created.ID, &UpdateParam{Amount: new(int64(250_000))})
 	if err != nil {
 		t.Fatalf("Update: %v", err)
 	}
@@ -33,33 +38,33 @@ func TestIntentLifecycle(t *testing.T) {
 		t.Fatalf("Update = %+v", updated)
 	}
 
-	canceled, err := Cancel(ctx, created.ID, owner)
+	canceled, err := Cancel(ctx, created.ID)
 	if err != nil || canceled.Status != Canceled {
 		t.Fatalf("Cancel = %+v, %v", canceled, err)
 	}
 
-	again, err := Cancel(ctx, created.ID, owner)
+	again, err := Cancel(ctx, created.ID)
 	if err != nil || !again.UpdatedAt.Equal(canceled.UpdatedAt) {
 		t.Fatalf("repeat Cancel = %+v, %v", again, err)
 	}
 
-	_, err = Update(ctx, created.ID, &UpdateParam{MerchantID: merchant, Amount: new(int64(300_000))})
+	_, err = Update(ctx, created.ID, &UpdateParam{Amount: new(int64(300_000))})
 	if code := errs.Code(err); code != errs.FailedPrecondition {
 		t.Fatalf("Update after Cancel code = %v, want failed_precondition", code)
 	}
 }
 
 func TestIntentHiddenFromOtherMerchants(t *testing.T) {
-	ctx := t.Context()
-	created, err := Create(ctx, &CreateParam{MerchantID: utils.NewID("m_"), Amount: 100_000, Currency: "NGN"})
+	ctx := as(t.Context(), utils.NewID("m_"))
+	created, err := Create(ctx, &CreateParam{Amount: 100_000, Currency: "NGN"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	other := utils.NewID("m_")
+	other := as(t.Context(), utils.NewID("m_"))
 
-	_, getErr := Get(ctx, created.ID, &MerchantParam{MerchantID: other})
-	_, updateErr := Update(ctx, created.ID, &UpdateParam{MerchantID: other, Amount: new(int64(1))})
-	_, cancelErr := Cancel(ctx, created.ID, &MerchantParam{MerchantID: other})
+	_, getErr := Get(other, created.ID)
+	_, updateErr := Update(other, created.ID, &UpdateParam{Amount: new(int64(1))})
+	_, cancelErr := Cancel(other, created.ID)
 
 	for name, err := range map[string]error{"Get": getErr, "Update": updateErr, "Cancel": cancelErr} {
 		if code := errs.Code(err); code != errs.NotFound {
@@ -69,18 +74,17 @@ func TestIntentHiddenFromOtherMerchants(t *testing.T) {
 }
 
 func TestListPagination(t *testing.T) {
-	ctx := t.Context()
-	merchant := utils.NewID("m_")
+	ctx := as(t.Context(), utils.NewID("m_"))
 	var ids []string
 	for range 3 {
-		created, err := Create(ctx, &CreateParam{MerchantID: merchant, Amount: 100_000, Currency: "NGN"})
+		created, err := Create(ctx, &CreateParam{Amount: 100_000, Currency: "NGN"})
 		if err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 		ids = append(ids, created.ID)
 	}
 
-	first, err := List(ctx, &ListParam{MerchantID: merchant, Limit: 2})
+	first, err := List(ctx, &ListParam{Limit: 2})
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -88,7 +92,7 @@ func TestListPagination(t *testing.T) {
 		t.Fatalf("first page = %+v", first)
 	}
 
-	second, err := List(ctx, &ListParam{MerchantID: merchant, Limit: 2, StartingAfter: first.Data[1].ID})
+	second, err := List(ctx, &ListParam{Limit: 2, StartingAfter: first.Data[1].ID})
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -97,13 +101,31 @@ func TestListPagination(t *testing.T) {
 	}
 }
 
-func TestRejectsInvalidInput(t *testing.T) {
+func TestRequiresAPIKey(t *testing.T) {
 	ctx := t.Context()
 
-	_, badCurrency := Create(ctx, &CreateParam{MerchantID: "m", Amount: 100, Currency: "NAIRA"})
-	_, badAmount := Update(ctx, "pi_x", &UpdateParam{MerchantID: "m", Amount: new(int64(0))})
-	_, emptyUpdate := Update(ctx, "pi_x", &UpdateParam{MerchantID: "m"})
-	_, badLimit := List(ctx, &ListParam{MerchantID: "m", Limit: 101})
+	_, createErr := Create(ctx, &CreateParam{Amount: 50, Currency: "USD"})
+	_, getErr := Get(ctx, "pi_x")
+	_, listErr := List(ctx, &ListParam{})
+	_, updateErr := Update(ctx, "pi_x", &UpdateParam{Amount: new(int64(50))})
+	_, cancelErr := Cancel(ctx, "pi_x")
+
+	for name, err := range map[string]error{
+		"Create": createErr, "Get": getErr, "List": listErr, "Update": updateErr, "Cancel": cancelErr,
+	} {
+		if code := errs.Code(err); code != errs.Unauthenticated {
+			t.Errorf("%s code = %v, want unauthenticated", name, code)
+		}
+	}
+}
+
+func TestRejectsInvalidInput(t *testing.T) {
+	ctx := as(t.Context(), "m")
+
+	_, badCurrency := Create(ctx, &CreateParam{Amount: 100, Currency: "NAIRA"})
+	_, badAmount := Update(ctx, "pi_x", &UpdateParam{Amount: new(int64(0))})
+	_, emptyUpdate := Update(ctx, "pi_x", &UpdateParam{})
+	_, badLimit := List(ctx, &ListParam{Limit: 101})
 
 	for name, err := range map[string]error{
 		"currency": badCurrency, "amount": badAmount, "empty update": emptyUpdate, "limit": badLimit,
@@ -115,30 +137,28 @@ func TestRejectsInvalidInput(t *testing.T) {
 }
 
 func TestMinimumAmount(t *testing.T) {
-	ctx := t.Context()
-	merchant := utils.NewID("m_")
+	ctx := as(t.Context(), utils.NewID("m_"))
 
-	_, tooSmall := Create(ctx, &CreateParam{MerchantID: merchant, Amount: 49, Currency: "USD"})
+	_, tooSmall := Create(ctx, &CreateParam{Amount: 49, Currency: "USD"})
 	if code := errs.Code(tooSmall); code != errs.InvalidArgument {
 		t.Errorf("Create below minimum code = %v, want invalid_argument", code)
 	}
 
-	created, err := Create(ctx, &CreateParam{MerchantID: merchant, Amount: 50, Currency: "USD"})
+	created, err := Create(ctx, &CreateParam{Amount: 50, Currency: "USD"})
 	if err != nil {
 		t.Fatalf("Create at minimum: %v", err)
 	}
 
 	// 50 is enough in USD but not in NGN.
-	_, err = Update(ctx, created.ID, &UpdateParam{MerchantID: merchant, Currency: new("NGN")})
+	_, err = Update(ctx, created.ID, &UpdateParam{Currency: new("NGN")})
 	if code := errs.Code(err); code != errs.InvalidArgument {
 		t.Errorf("Update currency below minimum code = %v, want invalid_argument", code)
 	}
 }
 
 func TestFailedIntentIsFinal(t *testing.T) {
-	ctx := t.Context()
-	merchant := utils.NewID("m_")
-	created, err := Create(ctx, &CreateParam{MerchantID: merchant, Amount: 50, Currency: "USD"})
+	ctx := as(t.Context(), utils.NewID("m_"))
+	created, err := Create(ctx, &CreateParam{Amount: 50, Currency: "USD"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -147,8 +167,8 @@ func TestFailedIntentIsFinal(t *testing.T) {
 		t.Fatalf("mark failed: %v", err)
 	}
 
-	_, updateErr := Update(ctx, created.ID, &UpdateParam{MerchantID: merchant, Amount: new(int64(60))})
-	_, cancelErr := Cancel(ctx, created.ID, &MerchantParam{MerchantID: merchant})
+	_, updateErr := Update(ctx, created.ID, &UpdateParam{Amount: new(int64(60))})
+	_, cancelErr := Cancel(ctx, created.ID)
 	for name, err := range map[string]error{"Update": updateErr, "Cancel": cancelErr} {
 		if code := errs.Code(err); code != errs.FailedPrecondition {
 			t.Errorf("%s code = %v, want failed_precondition", name, code)

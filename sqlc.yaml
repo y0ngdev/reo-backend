@@ -7,3 +7,10 @@ sql:
       go:
         package: "db"
         out: "payments/db"
+  - engine: "postgresql"
+    queries: "merchants/queries.sql"
+    schema: "merchants/migrations"
+    gen:
+      go:
+        package: "db"
+        out: "merchants/db"

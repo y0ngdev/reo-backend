@@ -59,7 +59,7 @@ func TestRefreshRates(t *testing.T) {
 	wantMinimum(t, "NGN", 75000)
 
 	// The new minimum applies to new intents.
-	_, err = Create(ctx, &CreateParam{MerchantID: utils.NewID("m_"), Amount: 74999, Currency: "NGN"})
+	_, err = Create(as(ctx, utils.NewID("m_")), &CreateParam{Amount: 74999, Currency: "NGN"})
 	if code := errs.Code(err); code != errs.InvalidArgument {
 		t.Fatalf("Create below new minimum code = %v", code)
 	}
