@@ -5,9 +5,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
+	"encore.app/currency"
 	"encore.app/payments/db"
 	"encore.app/utils"
 	"encore.dev/beta/errs"
@@ -55,7 +57,7 @@ func Create(ctx context.Context, p *CreateParam) (*Intent, error) {
 	if p.MerchantID == "" || p.Amount <= 0 || p.Currency == "" {
 		return nil, invalidArgument("merchant_id, amount, and currency are required")
 	}
-	currency, err := normalizeCurrency(p.Currency)
+	code, err := validateCharge(ctx, p.Amount, p.Currency)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +66,7 @@ func Create(ctx context.Context, p *CreateParam) (*Intent, error) {
 		ID:         utils.NewID("pi_"),
 		MerchantID: p.MerchantID,
 		Amount:     p.Amount,
-		Currency:   currency,
+		Currency:   code,
 		Status:     string(RequiresPaymentMethod),
 		CreatedAt:  time.Now().UTC(),
 	})
@@ -158,24 +160,40 @@ func Update(ctx context.Context, id string, p *UpdateParam) (*Intent, error) {
 		return nil, invalidArgument("amount or currency is required")
 	}
 
-	arg := db.UpdatePIParams{ID: id, MerchantID: p.MerchantID}
-	if p.Amount != nil {
-		if *p.Amount <= 0 {
-			return nil, invalidArgument("amount must be positive")
-		}
-		arg.Amount = sql.NullInt64{Int64: *p.Amount, Valid: true}
+	if p.Amount != nil && *p.Amount <= 0 {
+		return nil, invalidArgument("amount must be positive")
 	}
+
+	// The minimum depends on both fields, so validate the result of the change.
+	current, err := Get(ctx, id, &MerchantParam{MerchantID: p.MerchantID})
+	if err != nil {
+		return nil, err
+	}
+	if current.Status != RequiresPaymentMethod {
+		return nil, wrongStatus(current.Status)
+	}
+
+	arg := db.UpdatePIParams{
+		ID:               id,
+		MerchantID:       p.MerchantID,
+		Amount:           current.Amount,
+		ExpectedAmount:   current.Amount,
+		ExpectedCurrency: current.Currency,
+	}
+	if p.Amount != nil {
+		arg.Amount = *p.Amount
+	}
+	code := current.Currency
 	if p.Currency != nil {
-		currency, err := normalizeCurrency(*p.Currency)
-		if err != nil {
-			return nil, err
-		}
-		arg.Currency = sql.NullString{String: currency, Valid: true}
+		code = *p.Currency
+	}
+	if arg.Currency, err = validateCharge(ctx, arg.Amount, code); err != nil {
+		return nil, err
 	}
 
 	row, err := queries.UpdatePI(ctx, arg)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, notModifiable(ctx, id, p.MerchantID)
+		return nil, &errs.Error{Code: errs.Aborted, Message: "payment intent changed during the update, retry"}
 	}
 	if err != nil {
 		return nil, err
@@ -210,19 +228,34 @@ func notModifiable(ctx context.Context, id, merchantID string) error {
 	if err != nil {
 		return err
 	}
+	return wrongStatus(intent.Status)
+}
+
+func wrongStatus(status Status) error {
 	return &errs.Error{
 		Code:    errs.FailedPrecondition,
-		Message: "payment intent cannot be changed while " + string(intent.Status),
+		Message: "payment intent cannot be changed while " + string(status),
 	}
 }
 
-func normalizeCurrency(currency string) (string, error) {
-	currency = strings.ToUpper(currency)
-	isLetter := func(r rune) bool { return r >= 'A' && r <= 'Z' }
-	if len(currency) != 3 || strings.ContainsFunc(currency, func(r rune) bool { return !isLetter(r) }) {
-		return "", invalidArgument("currency must be a 3-letter code")
+// validateCharge checks that amount, in minor units, can be charged in the
+// currency, and returns the currency code in upper case.
+func validateCharge(ctx context.Context, amount int64, code string) (string, error) {
+	code = strings.ToUpper(code)
+	if !currency.Enabled(code) {
+		return "", invalidArgument("unsupported currency")
 	}
-	return currency, nil
+	minimum, ok, err := minimumAmount(ctx, code)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", invalidArgument("unsupported currency")
+	}
+	if amount < minimum {
+		return "", invalidArgument(fmt.Sprintf("amount must be at least %d in %s minor units", minimum, code))
+	}
+	return code, nil
 }
 
 func invalidArgument(message string) error {

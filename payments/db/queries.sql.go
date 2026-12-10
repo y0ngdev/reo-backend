@@ -7,7 +7,6 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"time"
 )
 
@@ -93,6 +92,17 @@ func (q *Queries) CreatePI(ctx context.Context, arg CreatePIParams) (CreatePIRow
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const getExchangeRate = `-- name: GetExchangeRate :one
+SELECT rate FROM exchange_rates WHERE currency = $1
+`
+
+func (q *Queries) GetExchangeRate(ctx context.Context, currency string) (float64, error) {
+	row := q.db.QueryRowContext(ctx, getExchangeRate, currency)
+	var rate float64
+	err := row.Scan(&rate)
+	return rate, err
 }
 
 const getPI = `-- name: GetPI :one
@@ -193,20 +203,24 @@ func (q *Queries) ListPIs(ctx context.Context, arg ListPIsParams) ([]ListPIsRow,
 
 const updatePI = `-- name: UpdatePI :one
 UPDATE payment_intents
-SET amount     = COALESCE($1, amount),
-    currency   = COALESCE($2, currency),
+SET amount     = $1,
+    currency   = $2,
     updated_at = now()
 WHERE id = $3
   AND merchant_id = $4
   AND status = 'requires_payment_method'
+  AND amount = $5
+  AND currency = $6
 RETURNING id, amount, currency, status, created_at, updated_at
 `
 
 type UpdatePIParams struct {
-	Amount     sql.NullInt64
-	Currency   sql.NullString
-	ID         string
-	MerchantID string
+	Amount           int64
+	Currency         string
+	ID               string
+	MerchantID       string
+	ExpectedAmount   int64
+	ExpectedCurrency string
 }
 
 type UpdatePIRow struct {
@@ -218,12 +232,16 @@ type UpdatePIRow struct {
 	UpdatedAt time.Time
 }
 
+// The expected_ values stop two concurrent updates from combining into an
+// amount and currency that were never validated together.
 func (q *Queries) UpdatePI(ctx context.Context, arg UpdatePIParams) (UpdatePIRow, error) {
 	row := q.db.QueryRowContext(ctx, updatePI,
 		arg.Amount,
 		arg.Currency,
 		arg.ID,
 		arg.MerchantID,
+		arg.ExpectedAmount,
+		arg.ExpectedCurrency,
 	)
 	var i UpdatePIRow
 	err := row.Scan(
@@ -235,4 +253,20 @@ func (q *Queries) UpdatePI(ctx context.Context, arg UpdatePIParams) (UpdatePIRow
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const upsertExchangeRate = `-- name: UpsertExchangeRate :exec
+INSERT INTO exchange_rates (currency, rate)
+VALUES ($1, $2)
+ON CONFLICT (currency) DO UPDATE SET rate = excluded.rate, fetched_at = now()
+`
+
+type UpsertExchangeRateParams struct {
+	Currency string
+	Rate     float64
+}
+
+func (q *Queries) UpsertExchangeRate(ctx context.Context, arg UpsertExchangeRateParams) error {
+	_, err := q.db.ExecContext(ctx, upsertExchangeRate, arg.Currency, arg.Rate)
+	return err
 }

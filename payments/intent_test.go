@@ -12,7 +12,7 @@ func TestIntentLifecycle(t *testing.T) {
 	merchant := utils.NewID("m_")
 	owner := &MerchantParam{MerchantID: merchant}
 
-	created, err := Create(ctx, &CreateParam{MerchantID: merchant, Amount: 100, Currency: "ngn"})
+	created, err := Create(ctx, &CreateParam{MerchantID: merchant, Amount: 100_000, Currency: "ngn"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -21,15 +21,15 @@ func TestIntentLifecycle(t *testing.T) {
 	}
 
 	got, err := Get(ctx, created.ID, owner)
-	if err != nil || got.Amount != 100 {
+	if err != nil || got.Amount != 100_000 {
 		t.Fatalf("Get = %+v, %v", got, err)
 	}
 
-	updated, err := Update(ctx, created.ID, &UpdateParam{MerchantID: merchant, Amount: new(int64(250))})
+	updated, err := Update(ctx, created.ID, &UpdateParam{MerchantID: merchant, Amount: new(int64(250_000))})
 	if err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	if updated.Amount != 250 || updated.Currency != "NGN" {
+	if updated.Amount != 250_000 || updated.Currency != "NGN" {
 		t.Fatalf("Update = %+v", updated)
 	}
 
@@ -43,7 +43,7 @@ func TestIntentLifecycle(t *testing.T) {
 		t.Fatalf("repeat Cancel = %+v, %v", again, err)
 	}
 
-	_, err = Update(ctx, created.ID, &UpdateParam{MerchantID: merchant, Amount: new(int64(300))})
+	_, err = Update(ctx, created.ID, &UpdateParam{MerchantID: merchant, Amount: new(int64(300_000))})
 	if code := errs.Code(err); code != errs.FailedPrecondition {
 		t.Fatalf("Update after Cancel code = %v, want failed_precondition", code)
 	}
@@ -51,7 +51,7 @@ func TestIntentLifecycle(t *testing.T) {
 
 func TestIntentHiddenFromOtherMerchants(t *testing.T) {
 	ctx := t.Context()
-	created, err := Create(ctx, &CreateParam{MerchantID: utils.NewID("m_"), Amount: 100, Currency: "NGN"})
+	created, err := Create(ctx, &CreateParam{MerchantID: utils.NewID("m_"), Amount: 100_000, Currency: "NGN"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestListPagination(t *testing.T) {
 	merchant := utils.NewID("m_")
 	var ids []string
 	for range 3 {
-		created, err := Create(ctx, &CreateParam{MerchantID: merchant, Amount: 100, Currency: "NGN"})
+		created, err := Create(ctx, &CreateParam{MerchantID: merchant, Amount: 100_000, Currency: "NGN"})
 		if err != nil {
 			t.Fatalf("Create: %v", err)
 		}
@@ -110,6 +110,48 @@ func TestRejectsInvalidInput(t *testing.T) {
 	} {
 		if code := errs.Code(err); code != errs.InvalidArgument {
 			t.Errorf("%s code = %v, want invalid_argument", name, code)
+		}
+	}
+}
+
+func TestMinimumAmount(t *testing.T) {
+	ctx := t.Context()
+	merchant := utils.NewID("m_")
+
+	_, tooSmall := Create(ctx, &CreateParam{MerchantID: merchant, Amount: 49, Currency: "USD"})
+	if code := errs.Code(tooSmall); code != errs.InvalidArgument {
+		t.Errorf("Create below minimum code = %v, want invalid_argument", code)
+	}
+
+	created, err := Create(ctx, &CreateParam{MerchantID: merchant, Amount: 50, Currency: "USD"})
+	if err != nil {
+		t.Fatalf("Create at minimum: %v", err)
+	}
+
+	// 50 is enough in USD but not in NGN.
+	_, err = Update(ctx, created.ID, &UpdateParam{MerchantID: merchant, Currency: new("NGN")})
+	if code := errs.Code(err); code != errs.InvalidArgument {
+		t.Errorf("Update currency below minimum code = %v, want invalid_argument", code)
+	}
+}
+
+func TestFailedIntentIsFinal(t *testing.T) {
+	ctx := t.Context()
+	merchant := utils.NewID("m_")
+	created, err := Create(ctx, &CreateParam{MerchantID: merchant, Amount: 50, Currency: "USD"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	// No endpoint marks an intent as failed yet.
+	if _, err := pidb.Exec(ctx, `UPDATE payment_intents SET status = $1 WHERE id = $2`, string(Failed), created.ID); err != nil {
+		t.Fatalf("mark failed: %v", err)
+	}
+
+	_, updateErr := Update(ctx, created.ID, &UpdateParam{MerchantID: merchant, Amount: new(int64(60))})
+	_, cancelErr := Cancel(ctx, created.ID, &MerchantParam{MerchantID: merchant})
+	for name, err := range map[string]error{"Update": updateErr, "Cancel": cancelErr} {
+		if code := errs.Code(err); code != errs.FailedPrecondition {
+			t.Errorf("%s code = %v, want failed_precondition", name, code)
 		}
 	}
 }
