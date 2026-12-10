@@ -7,13 +7,53 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"time"
 )
 
+const cancelPI = `-- name: CancelPI :one
+UPDATE payment_intents
+SET status     = 'canceled',
+    updated_at = CASE WHEN status = 'canceled' THEN updated_at ELSE now() END
+WHERE id = $1
+  AND merchant_id = $2
+  AND status IN ('requires_payment_method', 'canceled')
+RETURNING id, amount, currency, status, created_at, updated_at
+`
+
+type CancelPIParams struct {
+	ID         string
+	MerchantID string
+}
+
+type CancelPIRow struct {
+	ID        string
+	Amount    int64
+	Currency  string
+	Status    string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// Canceling an already canceled intent succeeds and changes nothing.
+func (q *Queries) CancelPI(ctx context.Context, arg CancelPIParams) (CancelPIRow, error) {
+	row := q.db.QueryRowContext(ctx, cancelPI, arg.ID, arg.MerchantID)
+	var i CancelPIRow
+	err := row.Scan(
+		&i.ID,
+		&i.Amount,
+		&i.Currency,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const createPI = `-- name: CreatePI :one
-INSERT INTO payment_intents (id, merchant_id, amount, currency, status, created_at)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, amount, currency, status, created_at
+INSERT INTO payment_intents (id, merchant_id, amount, currency, status, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $6)
+RETURNING id, amount, currency, status, created_at, updated_at
 `
 
 type CreatePIParams struct {
@@ -31,6 +71,7 @@ type CreatePIRow struct {
 	Currency  string
 	Status    string
 	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 func (q *Queries) CreatePI(ctx context.Context, arg CreatePIParams) (CreatePIRow, error) {
@@ -49,6 +90,149 @@ func (q *Queries) CreatePI(ctx context.Context, arg CreatePIParams) (CreatePIRow
 		&i.Currency,
 		&i.Status,
 		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getPI = `-- name: GetPI :one
+SELECT id, amount, currency, status, created_at, updated_at
+FROM payment_intents
+WHERE id = $1 AND merchant_id = $2
+`
+
+type GetPIParams struct {
+	ID         string
+	MerchantID string
+}
+
+type GetPIRow struct {
+	ID        string
+	Amount    int64
+	Currency  string
+	Status    string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+func (q *Queries) GetPI(ctx context.Context, arg GetPIParams) (GetPIRow, error) {
+	row := q.db.QueryRowContext(ctx, getPI, arg.ID, arg.MerchantID)
+	var i GetPIRow
+	err := row.Scan(
+		&i.ID,
+		&i.Amount,
+		&i.Currency,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const listPIs = `-- name: ListPIs :many
+SELECT p.id, p.amount, p.currency, p.status, p.created_at, p.updated_at
+FROM payment_intents p
+WHERE p.merchant_id = $1
+  AND (
+    $2::text = ''
+    OR (p.created_at, p.id) < (
+        SELECT c.created_at, c.id
+        FROM payment_intents c
+        WHERE c.id = $2::text AND c.merchant_id = p.merchant_id
+    )
+  )
+ORDER BY p.created_at DESC, p.id DESC
+LIMIT $3
+`
+
+type ListPIsParams struct {
+	MerchantID    string
+	StartingAfter string
+	PageSize      int32
+}
+
+type ListPIsRow struct {
+	ID        string
+	Amount    int64
+	Currency  string
+	Status    string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// Newest first. starting_after is the id of the last intent on the previous page.
+func (q *Queries) ListPIs(ctx context.Context, arg ListPIsParams) ([]ListPIsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listPIs, arg.MerchantID, arg.StartingAfter, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPIsRow
+	for rows.Next() {
+		var i ListPIsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Amount,
+			&i.Currency,
+			&i.Status,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updatePI = `-- name: UpdatePI :one
+UPDATE payment_intents
+SET amount     = COALESCE($1, amount),
+    currency   = COALESCE($2, currency),
+    updated_at = now()
+WHERE id = $3
+  AND merchant_id = $4
+  AND status = 'requires_payment_method'
+RETURNING id, amount, currency, status, created_at, updated_at
+`
+
+type UpdatePIParams struct {
+	Amount     sql.NullInt64
+	Currency   sql.NullString
+	ID         string
+	MerchantID string
+}
+
+type UpdatePIRow struct {
+	ID        string
+	Amount    int64
+	Currency  string
+	Status    string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+func (q *Queries) UpdatePI(ctx context.Context, arg UpdatePIParams) (UpdatePIRow, error) {
+	row := q.db.QueryRowContext(ctx, updatePI,
+		arg.Amount,
+		arg.Currency,
+		arg.ID,
+		arg.MerchantID,
+	)
+	var i UpdatePIRow
+	err := row.Scan(
+		&i.ID,
+		&i.Amount,
+		&i.Currency,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
