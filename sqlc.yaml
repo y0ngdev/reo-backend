@@ -1,11 +1,23 @@
 version: "2"
 sql:
   - engine: "postgresql"
-    queries: "merchants/query.sql"
-    schema: "merchants/migrations"
+    queries: "payments/queries.sql"
+    schema: "payments/migrations"
     gen:
       go:
-        package: "merchantdb"
-        out: "merchants/sqlc"
-        sql_package: "database/sql"
-        emit_json_tags: true
+        package: "db"
+        out: "payments/db"
+  - engine: "postgresql"
+    queries: "organizations/queries.sql"
+    schema: "organizations/migrations"
+    gen:
+      go:
+        package: "db"
+        out: "organizations/db"
+  - engine: "postgresql"
+    queries: "auth/queries.sql"
+    schema: "auth/migrations"
+    gen:
+      go:
+        package: "db"
+        out: "auth/db"
