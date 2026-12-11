@@ -4,10 +4,9 @@ package authz
 
 import (
 	"net/http"
-	"slices"
 
+	"encore.app/utils/apperr"
 	"encore.dev/beta/auth"
-	"encore.dev/beta/errs"
 	"encore.dev/middleware"
 )
 
@@ -21,20 +20,18 @@ const (
 // Data is what the auth handler records about a request.
 type Data struct {
 	Method string
-	// UserID and SessionHash are set for sessions only.
+	// The fields below are set for sessions only.
 	UserID      string
 	SessionHash []byte `encore:"sensitive"`
+	// DashboardURL is the origin that may change data with this session.
+	DashboardURL string
 }
-
-// dashboardOrigins are the web origins allowed to log in and to change data with
-// a session cookie. Keep in step with global_cors in encore.app.
-var dashboardOrigins = []string{"http://localhost:3000"}
 
 // AllowedOrigin reports whether a request with this Origin header may use a
 // cookie to change data. A missing Origin is accepted: browsers always send it
 // on the cross-site requests this guards against.
-func AllowedOrigin(origin string) bool {
-	return origin == "" || slices.Contains(dashboardOrigins, origin)
+func AllowedOrigin(origin, dashboardURL string) bool {
+	return origin == "" || origin == dashboardURL
 }
 
 // RequireAuthMethod holds each endpoint to the methods in its tags.
@@ -49,7 +46,7 @@ func RequireAuthMethod(req middleware.Request, next middleware.Next) middleware.
 		}
 		// Browsers attach cookies by themselves, so check where changes come from.
 		changes := data.Method != http.MethodGet && data.Method != http.MethodHead
-		if credentials.Method == Session && changes && !AllowedOrigin(data.Headers.Get("Origin")) {
+		if credentials.Method == Session && changes && !AllowedOrigin(data.Headers.Get("Origin"), credentials.DashboardURL) {
 			return denied("origin not allowed")
 		}
 	}
@@ -57,5 +54,5 @@ func RequireAuthMethod(req middleware.Request, next middleware.Next) middleware.
 }
 
 func denied(message string) middleware.Response {
-	return middleware.Response{Err: &errs.Error{Code: errs.PermissionDenied, Message: message}}
+	return middleware.Response{Err: apperr.PermissionDenied(message)}
 }

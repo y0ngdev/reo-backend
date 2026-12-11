@@ -3,32 +3,25 @@ package payments
 import (
 	"context"
 	"database/sql"
-	"encoding/json/v2"
 	"errors"
-	"fmt"
-	"io"
 	"maps"
 	"math"
-	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"encore.app/currency"
 	"encore.app/payments/db"
+	"encore.app/utils/apperr"
 	"encore.dev/beta/errs"
 	"encore.dev/cron"
 	"encore.dev/rlog"
 )
 
-// Rates By Exchange Rate API: https://www.exchangerate-api.com
-// The free endpoint requires this attribution and updates once a day.
-var ratesURL = "https://open.er-api.com/v6/latest/USD"
+// Exchange rates set the minimum charge in each currency. A rate is the number
+// of units of a currency per US dollar.
 
 // maxRateChange is the largest move accepted without someone confirming it.
 const maxRateChange = 0.20
-
-var ratesClient = &http.Client{Timeout: 10 * time.Second}
 
 var _ = cron.NewJob("refresh-exchange-rates", cron.JobConfig{
 	Title:    "Refresh exchange rates",
@@ -41,8 +34,8 @@ type RefreshRatesResponse struct {
 	Rejected []string `json:"rejected"` // currencies whose rate moved too far
 }
 
-// RefreshRates fetches today's rates, which set the minimum charge amounts.
-// Currencies it cannot update keep their last accepted rate.
+// RefreshRates fetches today's rates. Currencies it cannot update keep their
+// last accepted rate.
 //
 //encore:api private method=POST path=/exchange_rates/refresh
 func RefreshRates(ctx context.Context) (*RefreshRatesResponse, error) {
@@ -54,29 +47,21 @@ func RefreshRates(ctx context.Context) (*RefreshRatesResponse, error) {
 	resp := &RefreshRatesResponse{Rejected: []string{}}
 	for _, code := range slices.Sorted(maps.Keys(rates)) {
 		rate := rates[code]
-		// The dollar is the base, and only accepted currencies are stored.
-		minimum, ok := currency.MinimumAt(code, rate)
-		if code == "USD" || !currency.Enabled(code) || !ok {
+		if !canStoreRate(code, rate) {
 			continue
 		}
 
-		// Compare with the stored rate, or before the first fetch with the
-		// minimum from the built-in table.
-		old, next := 0.0, rate
-		old, err = queries.GetExchangeRate(ctx, code)
-		if errors.Is(err, sql.ErrNoRows) {
-			snapshot, _ := currency.Minimum(code)
-			old, next = float64(snapshot), float64(minimum)
-		} else if err != nil {
+		tooFar, err := movedTooFar(ctx, code, rate)
+		if err != nil {
 			return nil, err
 		}
-		if math.Abs(next-old)/old > maxRateChange {
+		if tooFar {
 			rlog.Warn("exchange rate rejected", "currency", code, "rate", rate)
 			resp.Rejected = append(resp.Rejected, code)
 			continue
 		}
 
-		if err := queries.UpsertExchangeRate(ctx, db.UpsertExchangeRateParams{Currency: code, Rate: rate}); err != nil {
+		if err := saveRate(ctx, code, rate); err != nil {
 			return nil, err
 		}
 		resp.Updated++
@@ -85,66 +70,65 @@ func RefreshRates(ctx context.Context) (*RefreshRatesResponse, error) {
 }
 
 type SetRateParam struct {
-	Rate float64 `json:"rate"` // units of the currency per US dollar
+	Rate float64 `json:"rate"`
 }
 
 // SetRate stores a rate without the size-of-change check, to accept a real move
 // that RefreshRates rejected.
 //
 //encore:api private method=PUT path=/exchange_rates/:code
-func SetRate(ctx context.Context, code string, p *SetRateParam) error {
+func SetRate(ctx context.Context, code string, params *SetRateParam) error {
 	code = strings.ToUpper(code)
-	if _, ok := currency.MinimumAt(code, p.Rate); !ok || !currency.Enabled(code) || code == "USD" {
-		return invalidArgument("an enabled currency other than USD and a positive rate are required")
+	if !canStoreRate(code, params.Rate) {
+		return apperr.InvalidArgument("an enabled currency other than USD and a positive rate are required")
 	}
-	return queries.UpsertExchangeRate(ctx, db.UpsertExchangeRateParams{Currency: code, Rate: p.Rate})
+	return saveRate(ctx, code, params.Rate)
 }
 
-// minimumAmount uses the last accepted rate, or the built-in table if there is
-// none. ok is false if the currency is not supported.
-func minimumAmount(ctx context.Context, code string) (amount int64, ok bool, err error) {
-	snapshot, ok := currency.Minimum(code)
-	if !ok {
-		return 0, false, nil
-	}
+// minimumAmount returns the smallest charge in an enabled currency, from the
+// last accepted rate, or from the built-in table if there is none.
+func minimumAmount(ctx context.Context, code string) (int64, error) {
+	builtIn, _ := currency.Minimum(code)
 
 	rate, err := queries.GetExchangeRate(ctx, code)
 	if errors.Is(err, sql.ErrNoRows) {
-		return snapshot, true, nil
+		return builtIn, nil
 	}
 	if err != nil {
-		return 0, false, err
+		return 0, err
 	}
-	if amount, ok := currency.MinimumAt(code, rate); ok {
-		return amount, true, nil
+	if minimum, ok := currency.MinimumAt(code, rate); ok {
+		return minimum, nil
 	}
-	return snapshot, true, nil
+	return builtIn, nil
 }
 
-func fetchRates(ctx context.Context) (map[string]float64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ratesURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	res, err := ratesClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("provider returned %s", res.Status)
-	}
+// canStoreRate reports whether we keep a rate for this currency. The US dollar
+// is the base, so it has none.
+func canStoreRate(code string, rate float64) bool {
+	_, usable := currency.MinimumAt(code, rate)
+	return usable && currency.Enabled(code) && code != "USD"
+}
 
-	var body struct {
-		Result string             `json:"result"`
-		Base   string             `json:"base_code"`
-		Rates  map[string]float64 `json:"rates"`
+// movedTooFar reports whether a new rate differs too much from what we use now.
+func movedTooFar(ctx context.Context, code string, newRate float64) (bool, error) {
+	oldRate, err := queries.GetExchangeRate(ctx, code)
+	if errors.Is(err, sql.ErrNoRows) {
+		// No stored rate yet, so compare minimum amounts instead.
+		builtIn, _ := currency.Minimum(code)
+		fresh, _ := currency.MinimumAt(code, newRate)
+		return changedBeyondLimit(float64(builtIn), float64(fresh)), nil
 	}
-	if err := json.UnmarshalRead(io.LimitReader(res.Body, 1<<20), &body); err != nil {
-		return nil, err
+	if err != nil {
+		return false, err
 	}
-	if body.Result != "success" || body.Base != "USD" || len(body.Rates) == 0 {
-		return nil, errors.New("provider response has no US dollar rates")
-	}
-	return body.Rates, nil
+	return changedBeyondLimit(oldRate, newRate), nil
+}
+
+func changedBeyondLimit(before, after float64) bool {
+	return math.Abs(after-before)/before > maxRateChange
+}
+
+func saveRate(ctx context.Context, code string, rate float64) error {
+	return queries.UpsertExchangeRate(ctx, db.UpsertExchangeRateParams{Currency: code, Rate: rate})
 }

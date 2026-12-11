@@ -10,7 +10,7 @@ import (
 
 	"encore.app/merchants/db"
 	"encore.app/utils"
-	"encore.dev/beta/errs"
+	"encore.app/utils/apperr"
 	"encore.dev/storage/sqldb"
 )
 
@@ -37,14 +37,18 @@ type CreateResponse struct {
 // only the platform can create accounts.
 //
 //encore:api private method=POST path=/merchants
-func Create(ctx context.Context, p *CreateParam) (*CreateResponse, error) {
-	name := strings.TrimSpace(p.Name)
+func Create(ctx context.Context, params *CreateParam) (*CreateResponse, error) {
+	name := strings.TrimSpace(params.Name)
 	if name == "" {
-		return nil, &errs.Error{Code: errs.InvalidArgument, Message: "name is required"}
+		return nil, apperr.InvalidArgument("name is required")
 	}
+	return createMerchant(ctx, queries, name)
+}
 
+// createMerchant stores a merchant with a new API key.
+func createMerchant(ctx context.Context, q *db.Queries, name string) (*CreateResponse, error) {
 	apiKey := newAPIKey()
-	row, err := queries.CreateMerchant(ctx, db.CreateMerchantParams{
+	row, err := q.CreateMerchant(ctx, db.CreateMerchantParams{
 		ID:         utils.NewID("merch_"),
 		Name:       name,
 		ApiKeyHash: hashSecret(apiKey),

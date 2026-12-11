@@ -10,36 +10,28 @@ import (
 	"time"
 )
 
-const cancelPI = `-- name: CancelPI :one
+const cancelIntent = `-- name: CancelIntent :one
 UPDATE payment_intents
 SET status     = 'canceled',
     updated_at = CASE WHEN status = 'canceled' THEN updated_at ELSE now() END
 WHERE id = $1
   AND merchant_id = $2
   AND status IN ('requires_payment_method', 'canceled')
-RETURNING id, amount, currency, status, created_at, updated_at
+RETURNING id, merchant_id, amount, currency, status, created_at, updated_at
 `
 
-type CancelPIParams struct {
+type CancelIntentParams struct {
 	ID         string
 	MerchantID string
 }
 
-type CancelPIRow struct {
-	ID        string
-	Amount    int64
-	Currency  string
-	Status    string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
 // Canceling an already canceled intent succeeds and changes nothing.
-func (q *Queries) CancelPI(ctx context.Context, arg CancelPIParams) (CancelPIRow, error) {
-	row := q.db.QueryRowContext(ctx, cancelPI, arg.ID, arg.MerchantID)
-	var i CancelPIRow
+func (q *Queries) CancelIntent(ctx context.Context, arg CancelIntentParams) (PaymentIntent, error) {
+	row := q.db.QueryRowContext(ctx, cancelIntent, arg.ID, arg.MerchantID)
+	var i PaymentIntent
 	err := row.Scan(
 		&i.ID,
+		&i.MerchantID,
 		&i.Amount,
 		&i.Currency,
 		&i.Status,
@@ -49,13 +41,13 @@ func (q *Queries) CancelPI(ctx context.Context, arg CancelPIParams) (CancelPIRow
 	return i, err
 }
 
-const createPI = `-- name: CreatePI :one
+const createIntent = `-- name: CreateIntent :one
 INSERT INTO payment_intents (id, merchant_id, amount, currency, status, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $6)
-RETURNING id, amount, currency, status, created_at, updated_at
+RETURNING id, merchant_id, amount, currency, status, created_at, updated_at
 `
 
-type CreatePIParams struct {
+type CreateIntentParams struct {
 	ID         string
 	MerchantID string
 	Amount     int64
@@ -64,17 +56,8 @@ type CreatePIParams struct {
 	CreatedAt  time.Time
 }
 
-type CreatePIRow struct {
-	ID        string
-	Amount    int64
-	Currency  string
-	Status    string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
-func (q *Queries) CreatePI(ctx context.Context, arg CreatePIParams) (CreatePIRow, error) {
-	row := q.db.QueryRowContext(ctx, createPI,
+func (q *Queries) CreateIntent(ctx context.Context, arg CreateIntentParams) (PaymentIntent, error) {
+	row := q.db.QueryRowContext(ctx, createIntent,
 		arg.ID,
 		arg.MerchantID,
 		arg.Amount,
@@ -82,9 +65,10 @@ func (q *Queries) CreatePI(ctx context.Context, arg CreatePIParams) (CreatePIRow
 		arg.Status,
 		arg.CreatedAt,
 	)
-	var i CreatePIRow
+	var i PaymentIntent
 	err := row.Scan(
 		&i.ID,
+		&i.MerchantID,
 		&i.Amount,
 		&i.Currency,
 		&i.Status,
@@ -105,31 +89,22 @@ func (q *Queries) GetExchangeRate(ctx context.Context, currency string) (float64
 	return rate, err
 }
 
-const getPI = `-- name: GetPI :one
-SELECT id, amount, currency, status, created_at, updated_at
-FROM payment_intents
+const getIntent = `-- name: GetIntent :one
+SELECT id, merchant_id, amount, currency, status, created_at, updated_at FROM payment_intents
 WHERE id = $1 AND merchant_id = $2
 `
 
-type GetPIParams struct {
+type GetIntentParams struct {
 	ID         string
 	MerchantID string
 }
 
-type GetPIRow struct {
-	ID        string
-	Amount    int64
-	Currency  string
-	Status    string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
-func (q *Queries) GetPI(ctx context.Context, arg GetPIParams) (GetPIRow, error) {
-	row := q.db.QueryRowContext(ctx, getPI, arg.ID, arg.MerchantID)
-	var i GetPIRow
+func (q *Queries) GetIntent(ctx context.Context, arg GetIntentParams) (PaymentIntent, error) {
+	row := q.db.QueryRowContext(ctx, getIntent, arg.ID, arg.MerchantID)
+	var i PaymentIntent
 	err := row.Scan(
 		&i.ID,
+		&i.MerchantID,
 		&i.Amount,
 		&i.Currency,
 		&i.Status,
@@ -139,8 +114,8 @@ func (q *Queries) GetPI(ctx context.Context, arg GetPIParams) (GetPIRow, error) 
 	return i, err
 }
 
-const listPIs = `-- name: ListPIs :many
-SELECT p.id, p.amount, p.currency, p.status, p.created_at, p.updated_at
+const listIntents = `-- name: ListIntents :many
+SELECT p.id, p.merchant_id, p.amount, p.currency, p.status, p.created_at, p.updated_at
 FROM payment_intents p
 WHERE p.merchant_id = $1
   AND (
@@ -155,33 +130,25 @@ ORDER BY p.created_at DESC, p.id DESC
 LIMIT $3
 `
 
-type ListPIsParams struct {
+type ListIntentsParams struct {
 	MerchantID    string
 	StartingAfter string
 	PageSize      int32
 }
 
-type ListPIsRow struct {
-	ID        string
-	Amount    int64
-	Currency  string
-	Status    string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
 // Newest first. starting_after is the id of the last intent on the previous page.
-func (q *Queries) ListPIs(ctx context.Context, arg ListPIsParams) ([]ListPIsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listPIs, arg.MerchantID, arg.StartingAfter, arg.PageSize)
+func (q *Queries) ListIntents(ctx context.Context, arg ListIntentsParams) ([]PaymentIntent, error) {
+	rows, err := q.db.QueryContext(ctx, listIntents, arg.MerchantID, arg.StartingAfter, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListPIsRow
+	var items []PaymentIntent
 	for rows.Next() {
-		var i ListPIsRow
+		var i PaymentIntent
 		if err := rows.Scan(
 			&i.ID,
+			&i.MerchantID,
 			&i.Amount,
 			&i.Currency,
 			&i.Status,
@@ -201,7 +168,7 @@ func (q *Queries) ListPIs(ctx context.Context, arg ListPIsParams) ([]ListPIsRow,
 	return items, nil
 }
 
-const updatePI = `-- name: UpdatePI :one
+const updateIntent = `-- name: UpdateIntent :one
 UPDATE payment_intents
 SET amount     = $1,
     currency   = $2,
@@ -211,10 +178,10 @@ WHERE id = $3
   AND status = 'requires_payment_method'
   AND amount = $5
   AND currency = $6
-RETURNING id, amount, currency, status, created_at, updated_at
+RETURNING id, merchant_id, amount, currency, status, created_at, updated_at
 `
 
-type UpdatePIParams struct {
+type UpdateIntentParams struct {
 	Amount           int64
 	Currency         string
 	ID               string
@@ -223,19 +190,10 @@ type UpdatePIParams struct {
 	ExpectedCurrency string
 }
 
-type UpdatePIRow struct {
-	ID        string
-	Amount    int64
-	Currency  string
-	Status    string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
 // The expected_ values stop two concurrent updates from combining into an
 // amount and currency that were never validated together.
-func (q *Queries) UpdatePI(ctx context.Context, arg UpdatePIParams) (UpdatePIRow, error) {
-	row := q.db.QueryRowContext(ctx, updatePI,
+func (q *Queries) UpdateIntent(ctx context.Context, arg UpdateIntentParams) (PaymentIntent, error) {
+	row := q.db.QueryRowContext(ctx, updateIntent,
 		arg.Amount,
 		arg.Currency,
 		arg.ID,
@@ -243,9 +201,10 @@ func (q *Queries) UpdatePI(ctx context.Context, arg UpdatePIParams) (UpdatePIRow
 		arg.ExpectedAmount,
 		arg.ExpectedCurrency,
 	)
-	var i UpdatePIRow
+	var i PaymentIntent
 	err := row.Scan(
 		&i.ID,
+		&i.MerchantID,
 		&i.Amount,
 		&i.Currency,
 		&i.Status,

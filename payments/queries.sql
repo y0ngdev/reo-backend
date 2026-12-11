@@ -1,16 +1,15 @@
--- name: CreatePI :one
+-- name: CreateIntent :one
 INSERT INTO payment_intents (id, merchant_id, amount, currency, status, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $6)
-RETURNING id, amount, currency, status, created_at, updated_at;
+RETURNING *;
 
--- name: GetPI :one
-SELECT id, amount, currency, status, created_at, updated_at
-FROM payment_intents
+-- name: GetIntent :one
+SELECT * FROM payment_intents
 WHERE id = $1 AND merchant_id = $2;
 
--- name: ListPIs :many
+-- name: ListIntents :many
 -- Newest first. starting_after is the id of the last intent on the previous page.
-SELECT p.id, p.amount, p.currency, p.status, p.created_at, p.updated_at
+SELECT p.*
 FROM payment_intents p
 WHERE p.merchant_id = sqlc.arg(merchant_id)
   AND (
@@ -24,7 +23,7 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)
 ORDER BY p.created_at DESC, p.id DESC
 LIMIT sqlc.arg(page_size);
 
--- name: UpdatePI :one
+-- name: UpdateIntent :one
 -- The expected_ values stop two concurrent updates from combining into an
 -- amount and currency that were never validated together.
 UPDATE payment_intents
@@ -36,9 +35,9 @@ WHERE id = sqlc.arg(id)
   AND status = 'requires_payment_method'
   AND amount = sqlc.arg(expected_amount)
   AND currency = sqlc.arg(expected_currency)
-RETURNING id, amount, currency, status, created_at, updated_at;
+RETURNING *;
 
--- name: CancelPI :one
+-- name: CancelIntent :one
 -- Canceling an already canceled intent succeeds and changes nothing.
 UPDATE payment_intents
 SET status     = 'canceled',
@@ -46,7 +45,7 @@ SET status     = 'canceled',
 WHERE id = $1
   AND merchant_id = $2
   AND status IN ('requires_payment_method', 'canceled')
-RETURNING id, amount, currency, status, created_at, updated_at;
+RETURNING *;
 
 -- name: GetExchangeRate :one
 SELECT rate FROM exchange_rates WHERE currency = $1;

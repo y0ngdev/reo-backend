@@ -9,11 +9,9 @@ import (
 	"strings"
 
 	"encore.app/authz"
+	"encore.app/utils/apperr"
 	"encore.dev/beta/auth"
-	"encore.dev/beta/errs"
 )
-
-const sessionCookie = "session"
 
 type AuthParams struct {
 	Authorization string       `header:"Authorization"` // API clients
@@ -24,37 +22,50 @@ type AuthParams struct {
 // returns the merchant ID.
 //
 //encore:authhandler
-func Authenticate(ctx context.Context, p *AuthParams) (auth.UID, *authz.Data, error) {
+func Authenticate(ctx context.Context, params *AuthParams) (auth.UID, *authz.Data, error) {
 	// A request that sends an API key is judged by that key alone.
-	if p.Authorization != "" {
-		apiKey, ok := strings.CutPrefix(p.Authorization, "Bearer ")
-		if !ok || apiKey == "" {
-			return "", nil, unauthenticated("invalid API key")
-		}
-		merchantID, err := queries.GetMerchantIDByKeyHash(ctx, hashSecret(apiKey))
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil, unauthenticated("invalid API key")
-		}
-		if err != nil {
-			return "", nil, err
-		}
-		return auth.UID(merchantID), &authz.Data{Method: authz.APIKey}, nil
+	if params.Authorization != "" {
+		return authenticateAPIKey(ctx, params.Authorization)
+	}
+	if params.Session != nil && params.Session.Value != "" {
+		return authenticateSession(ctx, params.Session.Value)
+	}
+	return "", nil, apperr.Unauthenticated("API key or session required")
+}
+
+func authenticateAPIKey(ctx context.Context, header string) (auth.UID, *authz.Data, error) {
+	apiKey, ok := strings.CutPrefix(header, "Bearer ")
+	if !ok || apiKey == "" {
+		return "", nil, apperr.Unauthenticated("invalid API key")
 	}
 
-	if p.Session != nil && p.Session.Value != "" {
-		hash := hashSecret(p.Session.Value)
-		session, err := queries.GetSession(ctx, hash)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil, unauthenticated("session expired, log in again")
-		}
-		if err != nil {
-			return "", nil, err
-		}
-		data := &authz.Data{Method: authz.Session, UserID: session.UserID, SessionHash: hash}
-		return auth.UID(session.MerchantID), data, nil
+	merchantID, err := queries.GetMerchantIDByKeyHash(ctx, hashSecret(apiKey))
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, apperr.Unauthenticated("invalid API key")
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	return auth.UID(merchantID), &authz.Data{Method: authz.APIKey}, nil
+}
+
+func authenticateSession(ctx context.Context, token string) (auth.UID, *authz.Data, error) {
+	tokenHash := hashSecret(token)
+	session, err := queries.GetSession(ctx, tokenHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, apperr.Unauthenticated("session expired, log in again")
+	}
+	if err != nil {
+		return "", nil, err
 	}
 
-	return "", nil, unauthenticated("API key or session required")
+	data := &authz.Data{
+		Method:       authz.Session,
+		UserID:       session.UserID,
+		SessionHash:  tokenHash,
+		DashboardURL: cfg.DashboardURL(),
+	}
+	return auth.UID(session.MerchantID), data, nil
 }
 
 // hashSecret needs no salt or slow hash: API keys and session tokens are long
@@ -62,12 +73,4 @@ func Authenticate(ctx context.Context, p *AuthParams) (auth.UID, *authz.Data, er
 func hashSecret(secret string) []byte {
 	sum := sha256.Sum256([]byte(secret))
 	return sum[:]
-}
-
-func unauthenticated(message string) error {
-	return &errs.Error{Code: errs.Unauthenticated, Message: message}
-}
-
-func permissionDenied(message string) error {
-	return &errs.Error{Code: errs.PermissionDenied, Message: message}
 }

@@ -164,7 +164,7 @@ func TestFailedIntentIsFinal(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 	// No endpoint marks an intent as failed yet.
-	if _, err := pidb.Exec(ctx, `UPDATE payment_intents SET status = $1 WHERE id = $2`, string(Failed), created.ID); err != nil {
+	if _, err := paymentsDB.Exec(ctx, `UPDATE payment_intents SET status = $1 WHERE id = $2`, string(Failed), created.ID); err != nil {
 		t.Fatalf("mark failed: %v", err)
 	}
 

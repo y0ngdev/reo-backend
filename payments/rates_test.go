@@ -24,7 +24,7 @@ func fakeProvider(t *testing.T, body *string) {
 	t.Cleanup(func() {
 		server.Close()
 		ratesURL = original
-		if _, err := pidb.Exec(context.Background(), `DELETE FROM exchange_rates`); err != nil {
+		if _, err := paymentsDB.Exec(context.Background(), `DELETE FROM exchange_rates`); err != nil {
 			t.Errorf("clear rates: %v", err)
 		}
 	})
@@ -32,9 +32,9 @@ func fakeProvider(t *testing.T, body *string) {
 
 func wantMinimum(t *testing.T, code string, want int64) {
 	t.Helper()
-	got, ok, err := minimumAmount(t.Context(), code)
-	if err != nil || !ok || got != want {
-		t.Fatalf("minimumAmount(%s) = %d, %v, %v; want %d", code, got, ok, err, want)
+	got, err := minimumAmount(t.Context(), code)
+	if err != nil || got != want {
+		t.Fatalf("minimumAmount(%s) = %d, %v; want %d", code, got, err, want)
 	}
 }
 

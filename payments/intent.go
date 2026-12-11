@@ -5,17 +5,18 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
-	"strings"
 	"time"
 
-	"encore.app/currency"
 	"encore.app/payments/db"
 	"encore.app/utils"
-	"encore.dev/beta/auth"
-	"encore.dev/beta/errs"
+	"encore.app/utils/apperr"
 	"encore.dev/storage/sqldb"
 )
+
+var paymentsDB = sqldb.NewDatabase("payment_intents", sqldb.DatabaseConfig{
+	Migrations: "./migrations",
+})
+var queries = db.New(paymentsDB.Stdlib())
 
 type Status string
 
@@ -27,11 +28,6 @@ const (
 	Failed                Status = "failed"
 )
 
-const (
-	defaultListLimit = 20
-	maxListLimit     = 100
-)
-
 type Intent struct {
 	ID        string    `json:"id"`
 	Amount    int64     `json:"amount"`
@@ -41,45 +37,54 @@ type Intent struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+func toIntent(row db.PaymentIntent) *Intent {
+	return &Intent{
+		ID:        row.ID,
+		Amount:    row.Amount,
+		Currency:  row.Currency,
+		Status:    Status(row.Status),
+		CreatedAt: row.CreatedAt,
+		UpdatedAt: row.UpdatedAt,
+	}
+}
+
+// Create
+
 type CreateParam struct {
 	Amount         int64  `json:"amount"`
 	Currency       string `json:"currency"`
 	IdempotencyKey string `header:"X-Idempotency-Key"`
 }
 
-var pidb = sqldb.NewDatabase("payment_intents", sqldb.DatabaseConfig{
-	Migrations: "./migrations",
-})
-var queries = db.New(pidb.Stdlib())
-
 //encore:api auth method=POST path=/payment_intents tag:apikey
-func Create(ctx context.Context, p *CreateParam) (*Intent, error) {
+func Create(ctx context.Context, params *CreateParam) (*Intent, error) {
 	merchant, err := merchantID()
 	if err != nil {
 		return nil, err
 	}
-	if p.Amount <= 0 || p.Currency == "" {
-		return nil, invalidArgument("amount and currency are required")
+	if params.Amount <= 0 || params.Currency == "" {
+		return nil, apperr.InvalidArgument("amount and currency are required")
 	}
-	code, err := validateCharge(ctx, p.Amount, p.Currency)
+	currencyCode, err := validateCharge(ctx, params.Amount, params.Currency)
 	if err != nil {
 		return nil, err
 	}
 
-	row, err := queries.CreatePI(ctx, db.CreatePIParams{
+	row, err := queries.CreateIntent(ctx, db.CreateIntentParams{
 		ID:         utils.NewID("pi_"),
 		MerchantID: merchant,
-		Amount:     p.Amount,
-		Currency:   code,
+		Amount:     params.Amount,
+		Currency:   currencyCode,
 		Status:     string(RequiresPaymentMethod),
 		CreatedAt:  time.Now().UTC(),
 	})
 	if err != nil {
 		return nil, err
 	}
-
-	return toIntent(db.GetPIRow(row)), nil
+	return toIntent(row), nil
 }
+
+// Read
 
 //encore:api auth method=GET path=/payment_intents/:id tag:apikey tag:session
 func Get(ctx context.Context, id string) (*Intent, error) {
@@ -88,16 +93,20 @@ func Get(ctx context.Context, id string) (*Intent, error) {
 		return nil, err
 	}
 
-	row, err := queries.GetPI(ctx, db.GetPIParams{ID: id, MerchantID: merchant})
+	row, err := queries.GetIntent(ctx, db.GetIntentParams{ID: id, MerchantID: merchant})
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, &errs.Error{Code: errs.NotFound, Message: "payment intent not found"}
+		return nil, apperr.NotFound("payment intent not found")
 	}
 	if err != nil {
 		return nil, err
 	}
-
 	return toIntent(row), nil
 }
+
+const (
+	defaultListLimit = 20
+	maxListLimit     = 100
+)
 
 type ListParam struct {
 	Limit         int    `query:"limit"`
@@ -112,35 +121,38 @@ type ListResponse struct {
 // List returns a merchant's payment intents, newest first.
 //
 //encore:api auth method=GET path=/payment_intents tag:apikey tag:session
-func List(ctx context.Context, p *ListParam) (*ListResponse, error) {
+func List(ctx context.Context, params *ListParam) (*ListResponse, error) {
 	merchant, err := merchantID()
 	if err != nil {
 		return nil, err
 	}
-	if p.Limit < 0 || p.Limit > maxListLimit {
-		return nil, invalidArgument("limit must be between 1 and 100")
+	if params.Limit < 0 || params.Limit > maxListLimit {
+		return nil, apperr.InvalidArgument("limit must be between 1 and 100")
 	}
-	limit := cmp.Or(p.Limit, defaultListLimit)
+	limit := cmp.Or(params.Limit, defaultListLimit)
 
 	// Fetch one extra row to learn whether another page exists.
-	rows, err := queries.ListPIs(ctx, db.ListPIsParams{
+	rows, err := queries.ListIntents(ctx, db.ListIntentsParams{
 		MerchantID:    merchant,
-		StartingAfter: p.StartingAfter,
+		StartingAfter: params.StartingAfter,
 		PageSize:      int32(limit + 1),
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	resp := &ListResponse{
-		Data:    make([]*Intent, 0, min(len(rows), limit)),
-		HasMore: len(rows) > limit,
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[:limit]
 	}
-	for _, row := range rows[:min(len(rows), limit)] {
-		resp.Data = append(resp.Data, toIntent(db.GetPIRow(row)))
+	intents := make([]*Intent, 0, len(rows))
+	for _, row := range rows {
+		intents = append(intents, toIntent(row))
 	}
-	return resp, nil
+	return &ListResponse{Data: intents, HasMore: hasMore}, nil
 }
+
+// Update
 
 // UpdateParam changes only the fields that are set.
 type UpdateParam struct {
@@ -149,23 +161,42 @@ type UpdateParam struct {
 	IdempotencyKey string  `header:"X-Idempotency-Key"`
 }
 
+// check rejects requests that are wrong whatever the intent holds. It is not
+// named Validate, which Encore would run by itself before the handler.
+func (p *UpdateParam) check() error {
+	if p.Amount == nil && p.Currency == nil {
+		return apperr.InvalidArgument("amount or currency is required")
+	}
+	if p.Amount != nil && *p.Amount <= 0 {
+		return apperr.InvalidArgument("amount must be positive")
+	}
+	return nil
+}
+
+// applyTo returns the amount and currency the intent would have after the update.
+func (p *UpdateParam) applyTo(intent *Intent) (amount int64, currencyCode string) {
+	amount, currencyCode = intent.Amount, intent.Currency
+	if p.Amount != nil {
+		amount = *p.Amount
+	}
+	if p.Currency != nil {
+		currencyCode = *p.Currency
+	}
+	return amount, currencyCode
+}
+
 // Update changes an intent that is still waiting for a payment method.
 //
 //encore:api auth method=PATCH path=/payment_intents/:id tag:apikey
-func Update(ctx context.Context, id string, p *UpdateParam) (*Intent, error) {
+func Update(ctx context.Context, id string, params *UpdateParam) (*Intent, error) {
 	merchant, err := merchantID()
 	if err != nil {
 		return nil, err
 	}
-	if p.Amount == nil && p.Currency == nil {
-		return nil, invalidArgument("amount or currency is required")
+	if err := params.check(); err != nil {
+		return nil, err
 	}
 
-	if p.Amount != nil && *p.Amount <= 0 {
-		return nil, invalidArgument("amount must be positive")
-	}
-
-	// The minimum depends on both fields, so validate the result of the change.
 	current, err := Get(ctx, id)
 	if err != nil {
 		return nil, err
@@ -174,34 +205,31 @@ func Update(ctx context.Context, id string, p *UpdateParam) (*Intent, error) {
 		return nil, wrongStatus(current.Status)
 	}
 
-	arg := db.UpdatePIParams{
-		ID:               id,
-		MerchantID:       merchant,
-		Amount:           current.Amount,
-		ExpectedAmount:   current.Amount,
-		ExpectedCurrency: current.Currency,
-	}
-	if p.Amount != nil {
-		arg.Amount = *p.Amount
-	}
-	code := current.Currency
-	if p.Currency != nil {
-		code = *p.Currency
-	}
-	if arg.Currency, err = validateCharge(ctx, arg.Amount, code); err != nil {
-		return nil, err
-	}
-
-	row, err := queries.UpdatePI(ctx, arg)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, &errs.Error{Code: errs.Aborted, Message: "payment intent changed during the update, retry"}
-	}
+	// The minimum depends on both fields, so validate them together.
+	amount, currencyCode := params.applyTo(current)
+	currencyCode, err = validateCharge(ctx, amount, currencyCode)
 	if err != nil {
 		return nil, err
 	}
 
-	return toIntent(db.GetPIRow(row)), nil
+	row, err := queries.UpdateIntent(ctx, db.UpdateIntentParams{
+		ID:               id,
+		MerchantID:       merchant,
+		Amount:           amount,
+		Currency:         currencyCode,
+		ExpectedAmount:   current.Amount,
+		ExpectedCurrency: current.Currency,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, apperr.Aborted("payment intent changed during the update, retry")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return toIntent(row), nil
 }
+
+// Cancel
 
 // Cancel is the delete operation: the record is kept for payment history.
 //
@@ -212,20 +240,19 @@ func Cancel(ctx context.Context, id string) (*Intent, error) {
 		return nil, err
 	}
 
-	row, err := queries.CancelPI(ctx, db.CancelPIParams{ID: id, MerchantID: merchant})
+	row, err := queries.CancelIntent(ctx, db.CancelIntentParams{ID: id, MerchantID: merchant})
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, notModifiable(ctx, id)
+		return nil, whyNotCancelable(ctx, id)
 	}
 	if err != nil {
 		return nil, err
 	}
-
-	return toIntent(db.GetPIRow(row)), nil
+	return toIntent(row), nil
 }
 
-// notModifiable explains why a conditional write matched no row: the intent
-// either does not exist for this merchant or is in the wrong status.
-func notModifiable(ctx context.Context, id string) error {
+// whyNotCancelable explains why no row was canceled: the intent either does not
+// exist for this merchant or is in the wrong status.
+func whyNotCancelable(ctx context.Context, id string) error {
 	intent, err := Get(ctx, id)
 	if err != nil {
 		return err
@@ -233,53 +260,6 @@ func notModifiable(ctx context.Context, id string) error {
 	return wrongStatus(intent.Status)
 }
 
-// merchantID returns the merchant that owns the request's API key.
-func merchantID() (string, error) {
-	uid, ok := auth.UserID()
-	if !ok {
-		return "", &errs.Error{Code: errs.Unauthenticated, Message: "API key required"}
-	}
-	return string(uid), nil
-}
-
 func wrongStatus(status Status) error {
-	return &errs.Error{
-		Code:    errs.FailedPrecondition,
-		Message: "payment intent cannot be changed while " + string(status),
-	}
-}
-
-// validateCharge checks that amount, in minor units, can be charged in the
-// currency, and returns the currency code in upper case.
-func validateCharge(ctx context.Context, amount int64, code string) (string, error) {
-	code = strings.ToUpper(code)
-	if !currency.Enabled(code) {
-		return "", invalidArgument("unsupported currency")
-	}
-	minimum, ok, err := minimumAmount(ctx, code)
-	if err != nil {
-		return "", err
-	}
-	if !ok {
-		return "", invalidArgument("unsupported currency")
-	}
-	if amount < minimum {
-		return "", invalidArgument(fmt.Sprintf("amount must be at least %d in %s minor units", minimum, code))
-	}
-	return code, nil
-}
-
-func invalidArgument(message string) error {
-	return &errs.Error{Code: errs.InvalidArgument, Message: message}
-}
-
-func toIntent(row db.GetPIRow) *Intent {
-	return &Intent{
-		ID:        row.ID,
-		Amount:    row.Amount,
-		Currency:  row.Currency,
-		Status:    Status(row.Status),
-		CreatedAt: row.CreatedAt,
-		UpdatedAt: row.UpdatedAt,
-	}
+	return apperr.FailedPrecondition("payment intent cannot be changed while " + string(status))
 }
