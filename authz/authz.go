@@ -27,6 +27,15 @@ type Data struct {
 	DashboardURL string
 }
 
+// SessionData returns the auth data of a dashboard request.
+func SessionData() (*Data, error) {
+	data, ok := auth.Data().(*Data)
+	if !ok || data.Method != Session {
+		return nil, apperr.Unauthenticated("session required")
+	}
+	return data, nil
+}
+
 // AllowedOrigin reports whether a request with this Origin header may use a
 // cookie to change data. A missing Origin is accepted: browsers always send it
 // on the cross-site requests this guards against.

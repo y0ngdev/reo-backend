@@ -36,7 +36,7 @@ func TestRequireAuthMethod(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			et.OverrideAuthInfo("merch_test", &Data{Method: tt.using, DashboardURL: dashboard})
+			et.OverrideAuthInfo("org_test", &Data{Method: tt.using, DashboardURL: dashboard})
 			req := middleware.NewRequest(t.Context(), &encore.Request{
 				API:     &encore.APIDesc{AuthRequired: true, Tags: tt.tags},
 				Method:  tt.method,

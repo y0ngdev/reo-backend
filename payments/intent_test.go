@@ -10,9 +10,9 @@ import (
 	"encore.dev/beta/errs"
 )
 
-// as returns a context authenticated as the merchant, as an API key would.
-func as(ctx context.Context, merchant string) context.Context {
-	return auth.WithContext(ctx, auth.UID(merchant), &authz.Data{Method: authz.APIKey})
+// as returns a context authenticated as the organization, as an API key would.
+func as(ctx context.Context, organization string) context.Context {
+	return auth.WithContext(ctx, auth.UID(organization), &authz.Data{Method: authz.APIKey})
 }
 
 func TestIntentLifecycle(t *testing.T) {
@@ -55,7 +55,7 @@ func TestIntentLifecycle(t *testing.T) {
 	}
 }
 
-func TestIntentHiddenFromOtherMerchants(t *testing.T) {
+func TestIntentHiddenFromOtherOrganizations(t *testing.T) {
 	ctx := as(t.Context(), utils.NewID("m_"))
 	created, err := Create(ctx, &CreateParam{Amount: 100_000, Currency: "NGN"})
 	if err != nil {

@@ -1,4 +1,4 @@
-package merchants
+package auth
 
 import "encore.dev/config"
 

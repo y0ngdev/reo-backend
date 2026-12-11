@@ -58,7 +58,7 @@ type CreateParam struct {
 
 //encore:api auth method=POST path=/payment_intents tag:apikey
 func Create(ctx context.Context, params *CreateParam) (*Intent, error) {
-	merchant, err := merchantID()
+	organization, err := organizationID()
 	if err != nil {
 		return nil, err
 	}
@@ -71,12 +71,12 @@ func Create(ctx context.Context, params *CreateParam) (*Intent, error) {
 	}
 
 	row, err := queries.CreateIntent(ctx, db.CreateIntentParams{
-		ID:         utils.NewID("pi_"),
-		MerchantID: merchant,
-		Amount:     params.Amount,
-		Currency:   currencyCode,
-		Status:     string(RequiresPaymentMethod),
-		CreatedAt:  time.Now().UTC(),
+		ID:             utils.NewID("pi_"),
+		OrganizationID: organization,
+		Amount:         params.Amount,
+		Currency:       currencyCode,
+		Status:         string(RequiresPaymentMethod),
+		CreatedAt:      time.Now().UTC(),
 	})
 	if err != nil {
 		return nil, err
@@ -88,12 +88,12 @@ func Create(ctx context.Context, params *CreateParam) (*Intent, error) {
 
 //encore:api auth method=GET path=/payment_intents/:id tag:apikey tag:session
 func Get(ctx context.Context, id string) (*Intent, error) {
-	merchant, err := merchantID()
+	organization, err := organizationID()
 	if err != nil {
 		return nil, err
 	}
 
-	row, err := queries.GetIntent(ctx, db.GetIntentParams{ID: id, MerchantID: merchant})
+	row, err := queries.GetIntent(ctx, db.GetIntentParams{ID: id, OrganizationID: organization})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, apperr.NotFound("payment intent not found")
 	}
@@ -118,11 +118,11 @@ type ListResponse struct {
 	HasMore bool      `json:"has_more"`
 }
 
-// List returns a merchant's payment intents, newest first.
+// List returns an organization's payment intents, newest first.
 //
 //encore:api auth method=GET path=/payment_intents tag:apikey tag:session
 func List(ctx context.Context, params *ListParam) (*ListResponse, error) {
-	merchant, err := merchantID()
+	organization, err := organizationID()
 	if err != nil {
 		return nil, err
 	}
@@ -133,9 +133,9 @@ func List(ctx context.Context, params *ListParam) (*ListResponse, error) {
 
 	// Fetch one extra row to learn whether another page exists.
 	rows, err := queries.ListIntents(ctx, db.ListIntentsParams{
-		MerchantID:    merchant,
-		StartingAfter: params.StartingAfter,
-		PageSize:      int32(limit + 1),
+		OrganizationID: organization,
+		StartingAfter:  params.StartingAfter,
+		PageSize:       int32(limit + 1),
 	})
 	if err != nil {
 		return nil, err
@@ -189,7 +189,7 @@ func (p *UpdateParam) applyTo(intent *Intent) (amount int64, currencyCode string
 //
 //encore:api auth method=PATCH path=/payment_intents/:id tag:apikey
 func Update(ctx context.Context, id string, params *UpdateParam) (*Intent, error) {
-	merchant, err := merchantID()
+	organization, err := organizationID()
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +214,7 @@ func Update(ctx context.Context, id string, params *UpdateParam) (*Intent, error
 
 	row, err := queries.UpdateIntent(ctx, db.UpdateIntentParams{
 		ID:               id,
-		MerchantID:       merchant,
+		OrganizationID:   organization,
 		Amount:           amount,
 		Currency:         currencyCode,
 		ExpectedAmount:   current.Amount,
@@ -235,12 +235,12 @@ func Update(ctx context.Context, id string, params *UpdateParam) (*Intent, error
 //
 //encore:api auth method=POST path=/payment_intents/:id/cancel tag:apikey
 func Cancel(ctx context.Context, id string) (*Intent, error) {
-	merchant, err := merchantID()
+	organization, err := organizationID()
 	if err != nil {
 		return nil, err
 	}
 
-	row, err := queries.CancelIntent(ctx, db.CancelIntentParams{ID: id, MerchantID: merchant})
+	row, err := queries.CancelIntent(ctx, db.CancelIntentParams{ID: id, OrganizationID: organization})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, whyNotCancelable(ctx, id)
 	}
@@ -251,7 +251,7 @@ func Cancel(ctx context.Context, id string) (*Intent, error) {
 }
 
 // whyNotCancelable explains why no row was canceled: the intent either does not
-// exist for this merchant or is in the wrong status.
+// exist for this organization or is in the wrong status.
 func whyNotCancelable(ctx context.Context, id string) error {
 	intent, err := Get(ctx, id)
 	if err != nil {

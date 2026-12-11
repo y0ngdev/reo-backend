@@ -1,4 +1,4 @@
-package merchants
+package auth
 
 import (
 	"context"
@@ -6,10 +6,11 @@ import (
 	"net/http"
 	"time"
 
+	"encore.app/auth/db"
 	"encore.app/authz"
-	"encore.app/merchants/db"
+	"encore.app/organizations"
+	"encore.app/utils"
 	"encore.app/utils/apperr"
-	"encore.dev/beta/auth"
 )
 
 const (
@@ -39,7 +40,15 @@ func Login(ctx context.Context, params *LoginParam) (*SessionResponse, error) {
 	if err != nil {
 		return nil, err
 	}
-	token, err := startSession(ctx, userID)
+	resp, err := organizations.ForUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if len(resp.Memberships) == 0 {
+		return nil, apperr.PermissionDenied("you do not belong to an organization")
+	}
+	// There is no way to switch yet, so a session acts for the first one.
+	token, err := startSession(ctx, userID, resp.Memberships[0].OrganizationID)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +59,7 @@ func Login(ctx context.Context, params *LoginParam) (*SessionResponse, error) {
 //
 //encore:api auth method=POST path=/dashboard/logout tag:session
 func Logout(ctx context.Context) (*SessionResponse, error) {
-	data, err := sessionData()
+	data, err := authz.SessionData()
 	if err != nil {
 		return nil, err
 	}
@@ -63,29 +72,21 @@ func Logout(ctx context.Context) (*SessionResponse, error) {
 
 // startSession stores a new session and returns its token. It also removes the
 // user's expired sessions.
-func startSession(ctx context.Context, userID string) (string, error) {
+func startSession(ctx context.Context, userID, organizationID string) (string, error) {
 	if err := queries.DeleteExpiredSessions(ctx, userID); err != nil {
 		return "", err
 	}
 	token := rand.Text()
 	err := queries.CreateSession(ctx, db.CreateSessionParams{
-		TokenHash: hashSecret(token),
-		UserID:    userID,
-		ExpiresAt: time.Now().Add(sessionLifetime),
+		TokenHash:      utils.HashSecret(token),
+		UserID:         userID,
+		OrganizationID: organizationID,
+		ExpiresAt:      time.Now().Add(sessionLifetime),
 	})
 	if err != nil {
 		return "", err
 	}
 	return token, nil
-}
-
-// sessionData returns the auth data of a dashboard request.
-func sessionData() (*authz.Data, error) {
-	data, ok := auth.Data().(*authz.Data)
-	if !ok || data.Method != authz.Session {
-		return nil, apperr.Unauthenticated("session required")
-	}
-	return data, nil
 }
 
 func cookie(value string, maxAge int) string {

@@ -10,9 +10,9 @@ import (
 	"encore.dev/beta/auth"
 )
 
-// merchantID returns the merchant making the request, whether it authenticated
+// organizationID returns the organization making the request, whether it authenticated
 // with an API key or a dashboard session.
-func merchantID() (string, error) {
+func organizationID() (string, error) {
 	uid, ok := auth.UserID()
 	if !ok {
 		return "", apperr.Unauthenticated("API key required")

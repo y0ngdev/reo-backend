@@ -15,23 +15,23 @@ UPDATE payment_intents
 SET status     = 'canceled',
     updated_at = CASE WHEN status = 'canceled' THEN updated_at ELSE now() END
 WHERE id = $1
-  AND merchant_id = $2
+  AND organization_id = $2
   AND status IN ('requires_payment_method', 'canceled')
-RETURNING id, merchant_id, amount, currency, status, created_at, updated_at
+RETURNING id, organization_id, amount, currency, status, created_at, updated_at
 `
 
 type CancelIntentParams struct {
-	ID         string
-	MerchantID string
+	ID             string
+	OrganizationID string
 }
 
 // Canceling an already canceled intent succeeds and changes nothing.
 func (q *Queries) CancelIntent(ctx context.Context, arg CancelIntentParams) (PaymentIntent, error) {
-	row := q.db.QueryRowContext(ctx, cancelIntent, arg.ID, arg.MerchantID)
+	row := q.db.QueryRowContext(ctx, cancelIntent, arg.ID, arg.OrganizationID)
 	var i PaymentIntent
 	err := row.Scan(
 		&i.ID,
-		&i.MerchantID,
+		&i.OrganizationID,
 		&i.Amount,
 		&i.Currency,
 		&i.Status,
@@ -42,24 +42,24 @@ func (q *Queries) CancelIntent(ctx context.Context, arg CancelIntentParams) (Pay
 }
 
 const createIntent = `-- name: CreateIntent :one
-INSERT INTO payment_intents (id, merchant_id, amount, currency, status, created_at, updated_at)
+INSERT INTO payment_intents (id, organization_id, amount, currency, status, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $6)
-RETURNING id, merchant_id, amount, currency, status, created_at, updated_at
+RETURNING id, organization_id, amount, currency, status, created_at, updated_at
 `
 
 type CreateIntentParams struct {
-	ID         string
-	MerchantID string
-	Amount     int64
-	Currency   string
-	Status     string
-	CreatedAt  time.Time
+	ID             string
+	OrganizationID string
+	Amount         int64
+	Currency       string
+	Status         string
+	CreatedAt      time.Time
 }
 
 func (q *Queries) CreateIntent(ctx context.Context, arg CreateIntentParams) (PaymentIntent, error) {
 	row := q.db.QueryRowContext(ctx, createIntent,
 		arg.ID,
-		arg.MerchantID,
+		arg.OrganizationID,
 		arg.Amount,
 		arg.Currency,
 		arg.Status,
@@ -68,7 +68,7 @@ func (q *Queries) CreateIntent(ctx context.Context, arg CreateIntentParams) (Pay
 	var i PaymentIntent
 	err := row.Scan(
 		&i.ID,
-		&i.MerchantID,
+		&i.OrganizationID,
 		&i.Amount,
 		&i.Currency,
 		&i.Status,
@@ -90,21 +90,21 @@ func (q *Queries) GetExchangeRate(ctx context.Context, currency string) (float64
 }
 
 const getIntent = `-- name: GetIntent :one
-SELECT id, merchant_id, amount, currency, status, created_at, updated_at FROM payment_intents
-WHERE id = $1 AND merchant_id = $2
+SELECT id, organization_id, amount, currency, status, created_at, updated_at FROM payment_intents
+WHERE id = $1 AND organization_id = $2
 `
 
 type GetIntentParams struct {
-	ID         string
-	MerchantID string
+	ID             string
+	OrganizationID string
 }
 
 func (q *Queries) GetIntent(ctx context.Context, arg GetIntentParams) (PaymentIntent, error) {
-	row := q.db.QueryRowContext(ctx, getIntent, arg.ID, arg.MerchantID)
+	row := q.db.QueryRowContext(ctx, getIntent, arg.ID, arg.OrganizationID)
 	var i PaymentIntent
 	err := row.Scan(
 		&i.ID,
-		&i.MerchantID,
+		&i.OrganizationID,
 		&i.Amount,
 		&i.Currency,
 		&i.Status,
@@ -115,15 +115,15 @@ func (q *Queries) GetIntent(ctx context.Context, arg GetIntentParams) (PaymentIn
 }
 
 const listIntents = `-- name: ListIntents :many
-SELECT p.id, p.merchant_id, p.amount, p.currency, p.status, p.created_at, p.updated_at
+SELECT p.id, p.organization_id, p.amount, p.currency, p.status, p.created_at, p.updated_at
 FROM payment_intents p
-WHERE p.merchant_id = $1
+WHERE p.organization_id = $1
   AND (
     $2::text = ''
     OR (p.created_at, p.id) < (
         SELECT c.created_at, c.id
         FROM payment_intents c
-        WHERE c.id = $2::text AND c.merchant_id = p.merchant_id
+        WHERE c.id = $2::text AND c.organization_id = p.organization_id
     )
   )
 ORDER BY p.created_at DESC, p.id DESC
@@ -131,14 +131,14 @@ LIMIT $3
 `
 
 type ListIntentsParams struct {
-	MerchantID    string
-	StartingAfter string
-	PageSize      int32
+	OrganizationID string
+	StartingAfter  string
+	PageSize       int32
 }
 
 // Newest first. starting_after is the id of the last intent on the previous page.
 func (q *Queries) ListIntents(ctx context.Context, arg ListIntentsParams) ([]PaymentIntent, error) {
-	rows, err := q.db.QueryContext(ctx, listIntents, arg.MerchantID, arg.StartingAfter, arg.PageSize)
+	rows, err := q.db.QueryContext(ctx, listIntents, arg.OrganizationID, arg.StartingAfter, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +148,7 @@ func (q *Queries) ListIntents(ctx context.Context, arg ListIntentsParams) ([]Pay
 		var i PaymentIntent
 		if err := rows.Scan(
 			&i.ID,
-			&i.MerchantID,
+			&i.OrganizationID,
 			&i.Amount,
 			&i.Currency,
 			&i.Status,
@@ -174,18 +174,18 @@ SET amount     = $1,
     currency   = $2,
     updated_at = now()
 WHERE id = $3
-  AND merchant_id = $4
+  AND organization_id = $4
   AND status = 'requires_payment_method'
   AND amount = $5
   AND currency = $6
-RETURNING id, merchant_id, amount, currency, status, created_at, updated_at
+RETURNING id, organization_id, amount, currency, status, created_at, updated_at
 `
 
 type UpdateIntentParams struct {
 	Amount           int64
 	Currency         string
 	ID               string
-	MerchantID       string
+	OrganizationID   string
 	ExpectedAmount   int64
 	ExpectedCurrency string
 }
@@ -197,14 +197,14 @@ func (q *Queries) UpdateIntent(ctx context.Context, arg UpdateIntentParams) (Pay
 		arg.Amount,
 		arg.Currency,
 		arg.ID,
-		arg.MerchantID,
+		arg.OrganizationID,
 		arg.ExpectedAmount,
 		arg.ExpectedCurrency,
 	)
 	var i PaymentIntent
 	err := row.Scan(
 		&i.ID,
-		&i.MerchantID,
+		&i.OrganizationID,
 		&i.Amount,
 		&i.Currency,
 		&i.Status,

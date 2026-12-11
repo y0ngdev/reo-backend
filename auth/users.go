@@ -1,4 +1,4 @@
-package merchants
+package auth
 
 import (
 	"context"
@@ -8,11 +8,15 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 
-	"encore.app/merchants/db"
+	"encore.app/auth/db"
+	"encore.app/authz"
+	"encore.app/organizations"
 	"encore.app/utils"
 	"encore.app/utils/apperr"
+	"encore.dev/beta/auth"
 )
 
 const (
@@ -27,35 +31,75 @@ type CreateUserParam struct {
 }
 
 type User struct {
-	ID         string `json:"id"`
-	MerchantID string `json:"merchant_id"`
-	Email      string `json:"email"`
+	ID    string `json:"id"`
+	Email string `json:"email"`
 }
 
-// CreateUser adds a dashboard login to an existing merchant. It is private:
-// the public SignUp only creates new merchants.
+// CreateUser adds a new user to an existing organization. It is private until
+// there are invitations.
 //
-//encore:api private method=POST path=/merchants/:merchantID/users
-func CreateUser(ctx context.Context, merchantID string, params *CreateUserParam) (*User, error) {
+//encore:api private method=POST path=/organizations/:organizationID/users
+func CreateUser(ctx context.Context, organizationID string, params *CreateUserParam) (*User, error) {
 	user, err := newUser(params.Email, params.Password)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := queries.GetMerchant(ctx, merchantID); errors.Is(err, sql.ErrNoRows) {
-		return nil, apperr.NotFound("merchant not found")
-	} else if err != nil {
-		return nil, err
-	}
 
-	user.MerchantID = merchantID
-	if err := insertUser(ctx, queries, user); err != nil {
+	tx, err := authDB.Stdlib().BeginTx(ctx, nil)
+	if err != nil {
 		return nil, err
 	}
-	return &User{ID: user.ID, MerchantID: merchantID, Email: user.Email}, nil
+	defer tx.Rollback() // does nothing after Commit
+
+	if err := insertUser(ctx, queries.WithTx(tx), user); err != nil {
+		return nil, err
+	}
+	err = organizations.AddMember(ctx, organizationID, &organizations.AddMemberParam{UserID: user.ID})
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &User{ID: user.ID, Email: user.Email}, nil
 }
 
-// newUser checks the email and password and hashes the password. The caller
-// sets MerchantID.
+type MeResponse struct {
+	User User `json:"user"`
+	// Organization is the one this session acts for, and the user's role in it.
+	Organization organizations.Membership `json:"organization"`
+}
+
+// Me describes the logged-in user.
+//
+//encore:api auth method=GET path=/dashboard/me tag:session
+func Me(ctx context.Context) (*MeResponse, error) {
+	data, err := authz.SessionData()
+	if err != nil {
+		return nil, err
+	}
+	uid, _ := auth.UserID()
+	resp, err := organizations.ForUser(ctx, data.UserID)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(resp.Memberships, func(m organizations.Membership) bool {
+		return m.OrganizationID == string(uid)
+	})
+	if i < 0 {
+		return nil, apperr.PermissionDenied("you no longer belong to this organization")
+	}
+	email, err := queries.GetUserEmail(ctx, data.UserID)
+	if err != nil {
+		return nil, err
+	}
+	return &MeResponse{
+		User:         User{ID: data.UserID, Email: email},
+		Organization: resp.Memberships[i],
+	}, nil
+}
+
+// newUser checks the email and password and hashes the password.
 func newUser(email, password string) (db.CreateUserParams, error) {
 	email = normalizeEmail(email)
 	if !strings.Contains(email, "@") || len(password) < minPasswordLength {

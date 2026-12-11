@@ -5,28 +5,19 @@
 package db
 
 import (
-	"database/sql"
 	"time"
 )
 
-type Merchant struct {
-	ID         string
-	Name       string
-	ApiKey     sql.NullString
-	CreatedAt  time.Time
-	ApiKeyHash []byte
-}
-
 type Session struct {
-	TokenHash []byte
-	UserID    string
-	ExpiresAt time.Time
-	CreatedAt time.Time
+	TokenHash      []byte
+	UserID         string
+	OrganizationID string
+	ExpiresAt      time.Time
+	CreatedAt      time.Time
 }
 
 type User struct {
 	ID           string
-	MerchantID   string
 	Email        string
 	PasswordSalt []byte
 	PasswordHash []byte

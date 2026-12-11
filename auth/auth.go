@@ -1,17 +1,29 @@
-package merchants
+// Package auth authenticates requests, both from API clients and from the
+// dashboard, and holds the dashboard's users and sessions. Which endpoints
+// accept which credentials is decided by package authz.
+package auth
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
 
+	"encore.app/auth/db"
 	"encore.app/authz"
+	"encore.app/organizations"
+	"encore.app/utils"
 	"encore.app/utils/apperr"
 	"encore.dev/beta/auth"
+	"encore.dev/beta/errs"
+	"encore.dev/storage/sqldb"
 )
+
+var authDB = sqldb.NewDatabase("auth", sqldb.DatabaseConfig{
+	Migrations: "./migrations",
+})
+var queries = db.New(authDB.Stdlib())
 
 type AuthParams struct {
 	Authorization string       `header:"Authorization"` // API clients
@@ -19,7 +31,8 @@ type AuthParams struct {
 }
 
 // Authenticate accepts an API key or a dashboard session. Either way auth.UserID
-// returns the merchant ID.
+// returns the organization ID, since that is what owns data. The person behind a
+// session is in authz.Data.
 //
 //encore:authhandler
 func Authenticate(ctx context.Context, params *AuthParams) (auth.UID, *authz.Data, error) {
@@ -39,18 +52,18 @@ func authenticateAPIKey(ctx context.Context, header string) (auth.UID, *authz.Da
 		return "", nil, apperr.Unauthenticated("invalid API key")
 	}
 
-	merchantID, err := queries.GetMerchantIDByKeyHash(ctx, hashSecret(apiKey))
-	if errors.Is(err, sql.ErrNoRows) {
+	key, err := organizations.IdentifyKey(ctx, &organizations.IdentifyKeyParam{APIKey: apiKey})
+	if errs.Code(err) == errs.NotFound {
 		return "", nil, apperr.Unauthenticated("invalid API key")
 	}
 	if err != nil {
 		return "", nil, err
 	}
-	return auth.UID(merchantID), &authz.Data{Method: authz.APIKey}, nil
+	return auth.UID(key.OrganizationID), &authz.Data{Method: authz.APIKey}, nil
 }
 
 func authenticateSession(ctx context.Context, token string) (auth.UID, *authz.Data, error) {
-	tokenHash := hashSecret(token)
+	tokenHash := utils.HashSecret(token)
 	session, err := queries.GetSession(ctx, tokenHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil, apperr.Unauthenticated("session expired, log in again")
@@ -65,12 +78,5 @@ func authenticateSession(ctx context.Context, token string) (auth.UID, *authz.Da
 		SessionHash:  tokenHash,
 		DashboardURL: cfg.DashboardURL(),
 	}
-	return auth.UID(session.MerchantID), data, nil
-}
-
-// hashSecret needs no salt or slow hash: API keys and session tokens are long
-// and random. Passwords use hashPassword.
-func hashSecret(secret string) []byte {
-	sum := sha256.Sum256([]byte(secret))
-	return sum[:]
+	return auth.UID(session.OrganizationID), data, nil
 }

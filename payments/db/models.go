@@ -15,11 +15,11 @@ type ExchangeRate struct {
 }
 
 type PaymentIntent struct {
-	ID         string
-	MerchantID string
-	Amount     int64
-	Currency   string
-	Status     string
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	ID             string
+	OrganizationID string
+	Amount         int64
+	Currency       string
+	Status         string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
